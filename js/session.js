@@ -61,7 +61,9 @@ const setPref = (key, v) => { try { localStorage.setItem(key, v); } catch { /* n
 // durationMs: length of the countdown. stopped: what stopping early costs, in one sentence.
 // addMinutes(id, minutes): records how long "Keep reading" ran. All owned by app.js.
 // onClose(finished): finished is false when he stopped or left before 0:00.
-export function readingSession(book, { cover, complete, addMinutes, setMood, saveNote, prompt = null, recap = null, onClose, durationMs = SESSION_MS, stopped = 'Today isn\'t counted yet.' }) {
+// Live sprints (sprint.js): roster is a node shown under the ring; share({ text, mood }) posts the
+// note to the room when the visible "Share with the room" switch is on (default on).
+export function readingSession(book, { cover, complete, addMinutes, setMood, saveNote, prompt = null, recap = null, roster = null, share = null, onClose, durationMs = SESSION_MS, stopped = 'Today isn\'t counted yet.' }) {
   if (open) return;
   open = true;
   const timer = createTimer();
@@ -88,7 +90,7 @@ export function readingSession(book, { cover, complete, addMinutes, setMood, sav
 
   const focusKids = () => [
     h('div', { class: 'focus-book' }, cover(book, 'cover mini'), h('div', null, h('div', { class: 'eyebrow' }, 'Focus'), h('h2', null, book.title))),
-    ring, note,
+    ring, note, roster,
     h('div', { class: 'focus-controls' }, pulseBtn, soundGroup),
     stopBtn];
   const card = h('div', { class: 'checkin-card focus-card' });
@@ -237,6 +239,12 @@ export function readingSession(book, { cover, complete, addMinutes, setMood, sav
       });
     }
 
+    let shareOn = !!share;
+    const shareBtn = share && h('button', { class: 'chip share-toggle', type: 'button', 'aria-pressed': 'true', onclick: () => {
+      shareOn = !shareOn;
+      shareBtn.setAttribute('aria-pressed', String(shareOn));
+      shareBtn.textContent = shareOn ? '✓ Share with the room' : 'Keep it private';
+    } }, '✓ Share with the room');
     const saveBtn = h('button', { class: 'btn primary wide big-btn', type: 'button', onclick: () => save(close) }, 'Save');
     const moreBtn = h('button', { class: 'btn wide', type: 'button', onclick: () => save(keepGoing) }, 'Keep reading');
     const skipBtn = h('button', { class: 'link-btn', type: 'button', onclick: close }, 'Skip');
@@ -252,6 +260,10 @@ export function readingSession(book, { cover, complete, addMinutes, setMood, sav
           if (!savedId || !UUID.test(savedId)) throw new Error('no session');
           await saveNote({ sessionId: savedId, text, promptId: prompt?.id || '', kind: prompt?.kind || 'note' });
           toast('Saved to your notebook');
+          if (share && shareOn) {
+            // The room is a bonus: the note is already safe in the notebook.
+            try { await share({ text, mood }); } catch { toast('Saved, but couldn\'t share with the room'); }
+          }
         }
         then();
       } catch {
@@ -270,6 +282,7 @@ export function readingSession(book, { cover, complete, addMinutes, setMood, sav
       h('div', { class: 'moods', role: 'radiogroup', 'aria-label': 'How was it?' }, moodBtns),
       prompt && h('p', { class: 'prompt-q' }, prompt.text),
       h('div', { class: 'prompt-row' }, ta, mic),
+      shareBtn,
       interim, status,
       h('div', { class: 'stack wide' }, saveBtn, moreBtn),
       skipBtn);

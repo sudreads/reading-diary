@@ -15,13 +15,17 @@ import { shareStreak } from './share.js';
 import { readingSession, sessionOpen } from './session.js';
 import { pickPrompt, recapFor, dayLabel } from './focus.js';
 import { eraseMessage } from './erase.js';
+import { sprintsScreen } from './sprint.js';
+import { squadScreen, scheduleDays, myNudges, dismissNudges, joinSheet } from './squad.js';
+import { cleanCode } from './together.js';
 
-const VERSION = '3.3';
+const VERSION = '3.4';
+// Explore and Me live in the top bar (3.4); their screens and saved tab names are unchanged.
 const TABS = [
   { id: 'home', label: 'Read', icon: 'home' },
-  { id: 'explore', label: 'Explore', icon: 'search' },
-  { id: 'books', label: 'My Books', icon: 'books' },
-  { id: 'me', label: 'Me', icon: 'person' },
+  { id: 'sprints', label: 'Sprints', icon: 'bolt' },
+  { id: 'books', label: 'Notebook', icon: 'books' },
+  { id: 'squad', label: 'Squad', icon: 'people' },
 ];
 // 1.x tab names, so a remembered tab still opens somewhere sensible after the update.
 const OLD_TABS = { now: 'home', journal: 'books', trophies: 'books', settings: 'me' };
@@ -61,7 +65,7 @@ async function render() {
   document.body.classList.toggle('gated', ui.gated);
   if (ui.gated) { el.append(gateScreen()); return; }
   el.append(SCREENS[ui.tab]());
-  document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
+  document.querySelectorAll('.tabbar button, .top-btn').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
 }
 
 // ---------- Sign-in gate ----------
@@ -249,6 +253,7 @@ function nowScreen() {
   // One primary action: the focus hero comes first, everything else sits quieter below it.
   return h('div', { class: 'stack' },
     hello,
+    !readToday && fbConfigured() && nudgeBanner(),
     book ? currentBookCard(book, readToday) : nextBookCard(),
     streakCard,
     fbConfigured() && homeFriends({ myStreak: st, openMe: () => go('me') }),
@@ -258,6 +263,19 @@ function nowScreen() {
       h('div', { class: 'eyebrow' }, 'Lesson of the day'),
       h('p', { class: 'lesson-text' }, lesson.text),
       h('div', { class: 'muted' }, `from ${bookTitle(lesson.bookId)}`)));
+}
+
+// A squad-mate nudged you today: shown until you read or dismiss it.
+function nudgeBanner() {
+  const el = h('div', { class: 'nudge-banner', hidden: true, role: 'status' });
+  myNudges().then((list) => {
+    if (!list.length) return;
+    const names = [...new Set(list.map((n) => `@${n.fromHandle}`))].join(', ');
+    fill(el, h('span', { class: 'grow' }, `${names} nudged you 📖 5 minutes is enough.`),
+      h('button', { class: 'icon-btn', 'aria-label': 'Dismiss', onclick: () => { el.remove(); dismissNudges(list); } }, '✕'));
+    el.hidden = false;
+  });
+  return el;
 }
 
 function freezeSheet(ss) {
@@ -300,7 +318,8 @@ const FAST = ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSe
 
 // Today counts only after a 5-minute session runs down in the app (session.js).
 // awayDays: this is the 10-minute read that switches on Far from home for that many days.
-function startSession(book, { awayDays = 0 } = {}) {
+// Live sprints pass `sprint`: their own length, a roster, a share hook and their own close handling.
+function startSession(book, { awayDays = 0, ...sprint } = {}) {
   const minutes = awayDays ? 10 : 5;
   const today = localDate();
   // The newest note's prompt is never asked twice in a row; nth rotates prompts within a day.
@@ -309,9 +328,11 @@ function startSession(book, { awayDays = 0 } = {}) {
   readingSession(book, {
     cover,
     prompt: pickPrompt({ bookId: book.id, date: today, nth, lastId: lastNote?.promptId || null }),
-    recap: (() => { const r = recapFor(data.blocks, data.sessions, book.id); return r && { ...r, when: r.date ? dayLabel(r.date, today) : '' }; })(),
-    durationMs: FAST ? 10_000 : minutes * 60 * 1000,
-    stopped: awayDays ? 'Far from home won\'t be switched on.' : readingDates(data.sessions).has(today) ? 'This session won\'t be saved.' : undefined,
+    recap: 'recap' in sprint ? sprint.recap : (() => { const r = recapFor(data.blocks, data.sessions, book.id); return r && { ...r, when: r.date ? dayLabel(r.date, today) : '' }; })(),
+    durationMs: sprint.durationMs || (FAST ? 10_000 : minutes * 60 * 1000),
+    roster: sprint.roster || null,
+    share: sprint.share || null,
+    stopped: awayDays ? 'Far from home won\'t be switched on.' : readingDates(data.sessions).has(today) ? 'This session won\'t be saved.' : sprint.stopped,
     complete: async () => {
       const today = localDate(); // the date it finished, even if it started before midnight
       // Saved even if today already counts (a second session, another tab): the streak counts days,
@@ -322,6 +343,7 @@ function startSession(book, { awayDays = 0 } = {}) {
       const days = allowed ? Array.from({ length: awayDays }, (_, i) => awayRecord(book.id, addDays(today, i + 1))) : [];
       await store.saveMany('sessions', [read, ...days]);
       const note = !awayDays ? '' : allowed ? `Far from home is on until ${shortDate(days.at(-1).date)}. Your streak is safe.` : 'Today counts, but Far from home wasn\'t started: it\'s not available right now.';
+      sprint.afterComplete?.();
       return { id: read.id, streak: streak(await store.list('sessions'), today), note };
     },
     addMinutes: async (id, minutes) => {
@@ -334,7 +356,7 @@ function startSession(book, { awayDays = 0 } = {}) {
     saveNote: async ({ sessionId, text, promptId, kind }) => {
       await store.save('blocks', { bookId: book.id, type: kind === 'quote' ? 'quote' : 'comment', text, lesson: false, createdAt: Date.now(), sessionId, promptId });
     },
-    onClose: () => { pendingRender = true; maybeRender(); },
+    onClose: (finished) => { sprint.onClose?.(finished); pendingRender = true; maybeRender(); },
   });
 }
 
@@ -445,7 +467,7 @@ function booksScreen() {
   ui.bookView = null;
   const seg = (id, label) => h('button', { class: `seg${ui.booksSection === id ? ' on' : ''}`, onclick: () => { ui.booksSection = id; render(); } }, label);
   return h('div', { class: 'stack' },
-    h('div', { class: 'segmented' }, seg('shelf', 'Shelf'), seg('notes', 'Notes'), seg('road', 'Trophy road')),
+    h('div', { class: 'segmented' }, seg('notes', 'Notes'), seg('shelf', 'Shelf'), seg('road', 'Trophy road')),
     ui.booksSection === 'road' ? trophyScreen()
       : ui.booksSection === 'notes' ? allNotesView({
         books: data.books, blocks: data.blocks, sessions: data.sessions, today: localDate(), cover,
@@ -861,7 +883,18 @@ function exploreTab() {
   return el;
 }
 
-const SCREENS = { home: nowScreen, explore: exploreTab, books: booksScreen, me: settingsScreen };
+// What the Sprints and Squad tabs need from the app.
+const togetherCtx = {
+  currentBook: () => currentBook(),
+  go: (tab) => go(tab),
+  pickName: () => handleSheet(() => render()),
+  redraw: () => render(),
+  runSession: (book, opts) => startSession(book, opts),
+};
+const SCREENS = {
+  home: nowScreen, explore: exploreTab, books: booksScreen, me: settingsScreen,
+  sprints: () => sprintsScreen(togetherCtx), squad: () => squadScreen(togetherCtx),
+};
 
 async function renderPill() {
   const pill = document.getElementById('pill');
@@ -906,6 +939,9 @@ async function renderPill() {
 function setupShell() {
   const nav = document.querySelector('.tabbar');
   nav.replaceChildren(...TABS.map((t) => h('button', { 'data-tab': t.id, onclick: () => go(t.id) }, h('span', { class: 'tab-icon' }, icon(t.icon)), h('span', null, t.label))));
+  document.getElementById('pill').after(h('div', { class: 'top-actions' },
+    h('button', { class: 'top-btn', 'data-tab': 'explore', 'aria-label': 'Explore books', onclick: () => go('explore') }, icon('search')),
+    h('button', { class: 'top-btn', 'data-tab': 'me', 'aria-label': 'Me and settings', onclick: () => go('me') }, icon('person'))));
   document.getElementById('pill').addEventListener('click', async (e) => {
     const d = syncer.state.drive;
     if (e.currentTarget.dataset.action === 'drawings') { await syncer.syncNow({ interactive: true }); renderPill(); return; }
@@ -1062,6 +1098,7 @@ async function boot() {
   store.onChange(() => {
     renderPill();
     schedulePublish(); // friends see your streak and current book; sent only when it changed
+    scheduleDays(); // your squad sees which days you read; sent only when they changed
     if (quietDepth > 0) return; // his own notebook typing - the page is already showing it
     pendingRender = true;
     maybeRender();
@@ -1076,10 +1113,22 @@ async function boot() {
   });
   window.addEventListener('pagehide', () => { flushNotebook(); });
   let askedHandle = false, lastAccount = '';
+  // ?join=CODE: kept in memory only, and taken out of the address bar at once.
+  let pendingJoin = '';
+  try {
+    const u = new URL(location.href);
+    if (u.searchParams.has('join')) {
+      pendingJoin = cleanCode(u.searchParams.get('join'));
+      u.searchParams.delete('join');
+      history.replaceState(null, '', u.pathname + u.search + u.hash);
+    }
+  } catch { /* ignore */ }
   syncer.onStatus((s) => {
     // Settings shows who you are and Explore needs the account: redraw them when the check settles (not on every tick).
     const acct = `${s.account}|${s.handle}|${s.checked}`;
-    if (acct !== lastAccount) { lastAccount = acct; schedulePublish(); if (ui.tab === 'me' || ui.tab === 'explore') { pendingRender = true; maybeRender(); } }
+    if (acct !== lastAccount) { lastAccount = acct; schedulePublish(); if (['me', 'explore', 'sprints', 'squad'].includes(ui.tab)) { pendingRender = true; maybeRender(); } }
+    // An invite link (?join=CODE) opens the join sheet once you can join.
+    if (pendingJoin && s.checked && s.account === 'ready' && s.handle) { const code = pendingJoin; pendingJoin = ''; go('squad').then(() => joinSheet(togetherCtx, code)); }
     if (s.erasePending && !s.erasing) { // this account is being deleted: only the erase screen from here
       s.erasePending = false;
       flushNotebook().finally(() => location.reload());

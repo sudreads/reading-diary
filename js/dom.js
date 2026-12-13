@@ -42,6 +42,8 @@ const ICONS = {
   person: ['M12 4a4 4 0 1 0 0 8a4 4 0 1 0 0-8', 'M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7'],
   trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13', 'M10 11v6', 'M14 11v6'],
   share: ['M12 15V4', 'M8 8l4-4 4 4', 'M5 13v6h14v-6'],
+  bolt: ['M13 2L4 14h7l-1 8 9-12h-7z'],
+  people: ['M9 5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7', 'M2 20c0-3.6 3-6 7-6s7 2.4 7 6', 'M16 5.2a3.3 3.3 0 0 1 0 6.4', 'M18 14.3c2.3.6 4 2.6 4 5.7'],
 };
 export function icon(name) {
   return s('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' },

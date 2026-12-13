@@ -66,7 +66,31 @@ export function adminPanel() {
             h('button', { class: 'btn small ghost', onclick: async () => { await fb.dismissReport(r.id).catch(() => {}); row.remove(); } }, 'Dismiss')));
         return row;
       })) : h('p', { class: 'muted small' }, 'No open reports.'),
+      sprintReportsBox(),
       h('a', { class: 'muted small', href: 'https://console.firebase.google.com/', target: '_blank', rel: 'noopener' }, 'Firebase console (usage and quota)'));
   }).catch((e) => box.replaceChildren(h('h2', null, 'Admin'), h('p', { class: 'muted small' }, `Couldn't load reports (${e.code || e.message})`)));
+  return box;
+}
+
+// 3.4: reported sprint takeaways. Delete removes the post, its reactions and the report.
+function sprintReportsBox() {
+  const box = h('div', { class: 'stack' }, h('h2', null, 'Sprint reports'), h('p', { class: 'muted small' }, 'Loading…'));
+  fb.listSprintReports().then(async (reports) => {
+    const rows = await Promise.all(reports.map(async (r) => {
+      const post = (await fb.roomPeople(r.rid).catch(() => [])).find((p) => p.uid === r.owner);
+      const row = h('div', { class: 'report-row' },
+        h('div', null, h('strong', null, REPORT_REASONS[r.reason] || r.reason),
+          h('div', { class: 'muted small' }, post ? `@${post.handle}: ${post.takeaway || '(nothing shared)'}` : 'Post already gone')),
+        h('div', { class: 'actions' },
+          post && h('button', { class: 'btn small', onclick: async () => {
+            if (!(await ask('Delete this takeaway for everyone?', { yes: 'Delete', danger: true }))) return;
+            await fb.removeSprintPost(r.rid, r.owner, r.id).catch(() => {});
+            row.remove();
+          } }, 'Delete post'),
+          h('button', { class: 'btn small ghost', onclick: async () => { await fb.dismissSprintReport(r.id).catch(() => {}); row.remove(); } }, 'Dismiss')));
+      return row;
+    }));
+    box.replaceChildren(h('h2', null, 'Sprint reports'), rows.length ? h('div', { class: 'stack' }, rows) : h('p', { class: 'muted small' }, 'No open sprint reports.'));
+  }).catch(() => box.replaceChildren(h('h2', null, 'Sprint reports'), h('p', { class: 'muted small' }, 'Couldn\'t load sprint reports.')));
   return box;
 }

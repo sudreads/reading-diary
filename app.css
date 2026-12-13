@@ -462,3 +462,51 @@ details summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .note-mood { font-size: 1.15rem; }
 .note-book { display: flex; align-items: center; gap: 8px; border: 0; background: transparent; color: var(--ink); font-weight: 700; font-size: 0.86rem; padding: 0; text-align: left; min-width: 0; }
 .note-book span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- 3.4: read together (sprints, squads) ---------- */
+.top-actions { display: flex; gap: 4px; margin-left: auto; }
+.top-btn { display: grid; place-items: center; width: 38px; height: 38px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); }
+.top-btn svg { width: 21px; height: 21px; stroke-width: 2; }
+.top-btn.on { color: var(--ink); background: rgb(255 255 255 / 0.1); }
+body.gated .top-actions { display: none; }
+.topbar #pill { margin-left: 0; }
+
+.avatar { --ah: 255; display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 999px;
+  background: hsl(var(--ah) 70% 30%); color: hsl(var(--ah) 95% 88%); font-weight: 800; font-size: 0.9rem; }
+.avatar.sm { width: 28px; height: 28px; font-size: 0.78rem; }
+.sprint-info { min-height: 1.4em; text-align: center; }
+.roster { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.roster-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 16px; background: var(--raised); text-align: left; }
+.roster-row.left, .roster-row.away { opacity: 0.55; }
+.roster-row .grow { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sprint-roster { display: grid; gap: 6px; justify-items: center; margin: 4px 0 8px; }
+.roster-inline { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.roster-chip { display: grid; justify-items: center; gap: 2px; color: var(--muted); }
+.roster-chip.reading .avatar { box-shadow: 0 0 0 2px var(--accent); animation: breathe 4s ease-in-out infinite; }
+.roster-chip.done .avatar { box-shadow: 0 0 0 2px var(--mint); }
+.roster-chip.left, .roster-chip.away { opacity: 0.5; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 5px hsl(var(--h) 95% 72% / 0.35); } }
+@media (prefers-reduced-motion: reduce) { .roster-chip.reading .avatar { animation: none; } }
+.lobby-card { gap: 14px; }
+.lobby-title { font-size: 1.1rem; color: var(--muted); font-weight: 650; }
+.lobby-count { font-size: 4rem; font-weight: 800; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
+
+.feed { display: grid; gap: 12px; }
+.feed-post { display: grid; gap: 8px; padding: 14px; border-radius: 20px; background: var(--raised); }
+.feed-post .row { display: flex; align-items: center; gap: 10px; }
+.feed-text { margin: 0; font-size: 1.05rem; line-height: 1.45; overflow-wrap: anywhere; }
+.feed-mood { font-size: 1.3rem; }
+.reactions { gap: 6px !important; }
+.react { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; min-width: 52px; justify-content: center; padding: 0 12px;
+  border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--ink); font-size: 1.05rem; }
+.react.on { border-color: var(--accent); background: var(--accent-soft); }
+.share-toggle { justify-self: center; }
+.share-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+
+.list-btn { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 14px; border: 1px solid var(--line); border-radius: 16px;
+  background: var(--raised); color: var(--ink); text-align: left; font: inherit; }
+.nudge-banner { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 18px; background: var(--accent-soft);
+  border: 1px solid hsl(var(--h) 95% 72% / 0.4); font-weight: 650; }
+.nudge-banner[hidden] { display: none; }
+.squad-card .streak-line { margin: 2px 0; }
+.squad-code { font-size: 1.35rem; font-weight: 800; letter-spacing: 0.18em; padding: 10px 12px; border-radius: 14px; background: var(--raised); text-align: center; }

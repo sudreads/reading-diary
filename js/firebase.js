@@ -302,6 +302,205 @@ export async function dismissReport(id) {
   await fs.deleteDoc(fs.doc(db, 'reports', id));
 }
 
+// ----- live sprints (3.4) -----
+
+// The server's clock, from one write + read-back of clock/{uid}: offset = server - local (ms).
+export async function serverOffset(uid) {
+  const { db, fs } = await load();
+  const ref = fs.doc(db, 'clock', uid);
+  const t0 = Date.now();
+  await fs.setDoc(ref, { at: fs.serverTimestamp() });
+  const snap = await fs.getDoc(ref);
+  const t1 = Date.now();
+  const at = snap.data()?.at?.toMillis?.();
+  return typeof at === 'number' ? Math.round(at - (t0 + t1) / 2) : 0;
+}
+
+const personRef = (db, fs, rid, uid) => fs.doc(db, 'sprints', rid, 'people', uid);
+
+export async function joinSprint(uid, rid, handle, book) {
+  const { db, fs } = await load();
+  await fs.setDoc(personRef(db, fs, rid, uid), {
+    uid, handle, book, joinedAt: fs.serverTimestamp(), seenAt: fs.serverTimestamp(), state: 'reading', takeaway: '', mood: '',
+  });
+}
+
+// state: 'reading' (heartbeat) | 'done' | 'left'; extra: { takeaway, mood } (done only).
+export async function sprintUpdate(uid, rid, state, extra = {}) {
+  const { db, fs } = await load();
+  await fs.updateDoc(personRef(db, fs, rid, uid), { seenAt: fs.serverTimestamp(), state, ...extra });
+}
+
+const personOf = (s) => ({ ...s.data(), uid: s.id });
+
+// Live roster of one room. Returns the unsubscribe function.
+export async function watchRoom(rid, onPeople, onError) {
+  const { db, fs } = await load();
+  return fs.onSnapshot(fs.query(fs.collection(db, 'sprints', rid, 'people'), fs.limit(50)),
+    (snap) => onPeople(snap.docs.map(personOf)), (e) => onError?.(e));
+}
+
+export async function roomPeople(rid) {
+  const { db, fs } = await load();
+  const res = await fs.getDocs(fs.query(fs.collection(db, 'sprints', rid, 'people'), fs.limit(50)));
+  return res.docs.map(personOf);
+}
+
+// emoji null removes my reaction.
+export async function react(rid, owner, uid, emoji) {
+  const { db, fs } = await load();
+  const ref = fs.doc(db, 'sprints', rid, 'people', owner, 'reactions', uid);
+  if (emoji) await fs.setDoc(ref, { uid, emoji, at: fs.serverTimestamp() });
+  else await fs.deleteDoc(ref);
+}
+
+export async function watchReactions(rid, owner, onList) {
+  const { db, fs } = await load();
+  return fs.onSnapshot(fs.query(fs.collection(db, 'sprints', rid, 'people', owner, 'reactions'), fs.limit(50)),
+    (snap) => onList(snap.docs.map((s) => ({ ...s.data(), uid: s.id }))), () => {});
+}
+
+export async function reportSprint(rid, owner, uid, reason) {
+  const { db, fs } = await load();
+  await fs.setDoc(fs.doc(db, 'sprintReports', `${rid}_${owner}_${uid}`), { rid, owner, uid, reason, createdAt: fs.serverTimestamp() });
+}
+
+export async function listSprintReports() {
+  const { db, fs } = await load();
+  const res = await fs.getDocs(fs.query(fs.collection(db, 'sprintReports'), fs.limit(50)));
+  return res.docs.map((s) => ({ id: s.id, ...s.data() }));
+}
+
+export async function dismissSprintReport(id) {
+  const { db, fs } = await load();
+  await fs.deleteDoc(fs.doc(db, 'sprintReports', id));
+}
+
+// Admin: the post, its reactions and the report, gone.
+export async function removeSprintPost(rid, owner, reportId) {
+  const { db, fs } = await load();
+  const rx = await fs.getDocs(fs.query(fs.collection(db, 'sprints', rid, 'people', owner, 'reactions'), fs.limit(50)));
+  const b = fs.writeBatch(db);
+  rx.docs.forEach((d) => b.delete(d.ref));
+  b.delete(personRef(db, fs, rid, owner));
+  if (reportId) b.delete(fs.doc(db, 'sprintReports', reportId));
+  await b.commit();
+}
+
+// ----- squads (3.4) -----
+
+export async function mySquadId(uid) {
+  const { db, fs } = await load();
+  const s = await fs.getDoc(fs.doc(db, 'squadOf', uid));
+  return s.exists() ? s.data().squad : null;
+}
+
+export async function squadDoc(sq) {
+  const { db, fs } = await load();
+  const s = await fs.getDoc(fs.doc(db, 'squads', sq));
+  return s.exists() ? { id: s.id, ...s.data() } : null;
+}
+
+// A new squad with its code and my squadOf, one batch. A taken code fails the batch: try another.
+export async function createSquad(uid, handle, name, today, makeCode) {
+  const { db, fs } = await load();
+  for (let i = 0; i < 4; i++) {
+    const code = makeCode();
+    const ref = fs.doc(fs.collection(db, 'squads'));
+    const b = fs.writeBatch(db);
+    b.set(ref, { name, code, members: [uid], handles: { [uid]: handle }, joined: { [uid]: today }, createdAt: fs.serverTimestamp() });
+    b.set(fs.doc(db, 'squadCodes', code), { squad: ref.id });
+    b.set(fs.doc(db, 'squadOf', uid), { squad: ref.id });
+    try { await b.commit(); return ref.id; } catch (e) {
+      if (e.code !== 'permission-denied' || i === 3 || (await fs.getDoc(fs.doc(db, 'squadOf', uid))).exists()) throw e;
+    }
+  }
+  throw new Error('no free code');
+}
+
+export async function squadForCode(code) {
+  const { db, fs } = await load();
+  const s = await fs.getDoc(fs.doc(db, 'squadCodes', code));
+  return s.exists() ? s.data().squad : null;
+}
+
+// Joining: the squad id comes from the code. A non-member cannot read the member list, so the
+// server appends me (arrayUnion); the rules still see the full new list and check it (max 4).
+export async function joinSquad(uid, handle, sq, today) {
+  const { db, fs } = await load();
+  const b = fs.writeBatch(db);
+  b.update(fs.doc(db, 'squads', sq), { members: fs.arrayUnion(uid), [`handles.${uid}`]: handle, [`joined.${uid}`]: today });
+  b.set(fs.doc(db, 'squadOf', uid), { squad: sq });
+  await b.commit();
+}
+
+export async function renameSquad(sq, name) {
+  const { db, fs } = await load();
+  await fs.updateDoc(fs.doc(db, 'squads', sq), { name });
+}
+
+// Leave in one batch (squad update or, as the last member, delete with its code); then the
+// nudges to and from me, best effort.
+export async function leaveSquad(uid, sq) {
+  const { db, fs } = await load();
+  const ref = fs.doc(db, 'squads', sq);
+  const snap = await fs.getDoc(ref);
+  const nudges = fs.collection(db, 'squads', sq, 'nudges');
+  if (snap.exists()) {
+    const d = snap.data();
+    const last = d.members.length === 1 && d.members[0] === uid;
+    // Nudges first, while still a member (only members can look them up): as the last member all
+    // of them, otherwise those to and from me.
+    const queries = last ? [fs.query(nudges, fs.limit(200))]
+      : ['from', 'to'].map((f) => fs.query(nudges, fs.where(f, '==', uid), fs.limit(100)));
+    for (const q of queries) {
+      const found = await fs.getDocs(q).catch(() => null);
+      for (const n of found?.docs || []) await fs.deleteDoc(n.ref).catch(() => {});
+    }
+    const b = fs.writeBatch(db);
+    if (last) { b.delete(ref); b.delete(fs.doc(db, 'squadCodes', d.code)); }
+    else b.update(ref, { members: d.members.filter((m) => m !== uid), [`handles.${uid}`]: fs.deleteField(), [`joined.${uid}`]: fs.deleteField() });
+    b.delete(fs.doc(db, 'squadOf', uid));
+    b.delete(fs.doc(db, 'squads', sq, 'days', uid));
+    await b.commit();
+  } else {
+    await fs.deleteDoc(fs.doc(db, 'squadOf', uid));
+  }
+}
+
+export async function squadDays(sq) {
+  const { db, fs } = await load();
+  const res = await fs.getDocs(fs.query(fs.collection(db, 'squads', sq, 'days'), fs.limit(10)));
+  return Object.fromEntries(res.docs.map((s) => [s.id, s.data()]));
+}
+
+export async function publishDays(uid, sq, { read, covered }) {
+  const { db, fs } = await load();
+  await fs.setDoc(fs.doc(db, 'squads', sq, 'days', uid), { read, covered, updatedAt: fs.serverTimestamp() });
+}
+
+export async function nudge(sq, from, to, fromHandle, date) {
+  const { db, fs } = await load();
+  await fs.setDoc(fs.doc(db, 'squads', sq, 'nudges', `${from}_${to}_${date}`), { from, to, fromHandle, date, at: fs.serverTimestamp() });
+}
+
+export async function nudgesFor(sq, uid, date) {
+  const { db, fs } = await load();
+  const res = await fs.getDocs(fs.query(fs.collection(db, 'squads', sq, 'nudges'), fs.where('to', '==', uid), fs.where('date', '==', date), fs.limit(10)));
+  return res.docs.map((s) => ({ id: s.id, ...s.data() }));
+}
+
+export async function sentNudges(sq, uid, date) {
+  const { db, fs } = await load();
+  const res = await fs.getDocs(fs.query(fs.collection(db, 'squads', sq, 'nudges'), fs.where('from', '==', uid), fs.where('date', '==', date), fs.limit(10)));
+  return res.docs.map((s) => s.data().to);
+}
+
+export async function dismissNudge(sq, id) {
+  const { db, fs } = await load();
+  await fs.deleteDoc(fs.doc(db, 'squads', sq, 'nudges', id));
+}
+
 // ----- deleting an account (decisions in erase.js, the flow in syncer.js) -----
 
 export const emulated = () => EMULATED;
@@ -371,6 +570,27 @@ export async function deletePublic(uid, bookKeys) {
   const reports = await fs.getDocs(fs.query(fs.collection(db, 'reports'), fs.where('uid', '==', uid)));
   for (const d of reports.docs) await fs.deleteDoc(d.ref);
   await fs.deleteDoc(fs.doc(db, 'activity', uid));
+  // 3.4: my squad (leaving it, or deleting it as the last member), every sprint post of mine with
+  // its reactions, every reaction of mine, my sprint reports and clock.
+  const sq = await mySquadId(uid).catch(() => null);
+  if (sq) await leaveSquad(uid, sq);
+  for (;;) {
+    const posts = await fs.getDocs(fs.query(fs.collectionGroup(db, 'people'), fs.where('uid', '==', uid), fs.limit(50)));
+    if (posts.empty) break;
+    for (const p of posts.docs) {
+      const rx = await fs.getDocs(fs.query(fs.collection(p.ref, 'reactions'), fs.limit(50)));
+      for (const r of rx.docs) await fs.deleteDoc(r.ref);
+      await fs.deleteDoc(p.ref);
+    }
+  }
+  for (;;) {
+    const rx = await fs.getDocs(fs.query(fs.collectionGroup(db, 'reactions'), fs.where('uid', '==', uid), fs.limit(50)));
+    if (rx.empty) break;
+    for (const r of rx.docs) await fs.deleteDoc(r.ref);
+  }
+  const sprintReports = await fs.getDocs(fs.query(fs.collection(db, 'sprintReports'), fs.where('uid', '==', uid)));
+  for (const d of sprintReports.docs) await fs.deleteDoc(d.ref);
+  await fs.deleteDoc(fs.doc(db, 'clock', uid));
   await clearRequests();
   await clearFriends();
 }
