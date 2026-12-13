@@ -13,11 +13,12 @@ import { handleSheet, adminPanel } from './reviews.js';
 import { friendsCard, homeFriends, schedulePublish } from './friends.js';
 import { shareStreak } from './share.js';
 import { readingSession, sessionOpen } from './session.js';
+import { pickPrompt } from './focus.js';
 import { eraseMessage } from './erase.js';
 
-const VERSION = '3.1.1';
+const VERSION = '3.2';
 const TABS = [
-  { id: 'home', label: 'Home', icon: 'home' },
+  { id: 'home', label: 'Read', icon: 'home' },
   { id: 'explore', label: 'Explore', icon: 'search' },
   { id: 'books', label: 'My Books', icon: 'books' },
   { id: 'me', label: 'Me', icon: 'person' },
@@ -61,7 +62,6 @@ async function render() {
   if (ui.gated) { el.append(gateScreen()); return; }
   el.append(SCREENS[ui.tab]());
   document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
-  maybeCheckin();
 }
 
 // ---------- Sign-in gate ----------
@@ -96,34 +96,6 @@ function gateScreen() {
     btn, msg,
     h('p', { class: 'muted small' }, 'Your notebook stays private. Only reviews you choose to post are public. ',
       h('a', { href: 'privacy.html', target: '_blank', rel: 'noopener' }, 'Privacy')));
-}
-
-// ---------- Daily check-in ----------
-
-let checkinOpen = false;
-
-// First thing after opening on a day he hasn't read yet. Never over the gate, another sheet, or
-// the notebook while he's writing; re-checked on every render, click and at midnight.
-function maybeCheckin() {
-  if (checkinOpen || sessionOpen() || ui.gated || busy.current() || document.getElementById('sheets').children.length) return;
-  const book = currentBook();
-  const today = localDate();
-  if (!book || readingDates(data.sessions).has(today) || awayDates(data.sessions).has(today) || notYetToday()) return;
-  checkinOpen = true;
-  const close = () => { checkinOpen = false; wrap.remove(); render(); };
-  const st = streak(data.sessions, today);
-  const wrap = h('div', { class: 'checkin-screen', role: 'dialog', 'aria-label': 'Ready to read?' },
-    h('div', { class: 'checkin-card' },
-      h('div', { class: 'muted' }, st ? `${st} day streak` : 'Start a streak today'),
-      cover(book),
-      h('h1', null, 'Ready to read?'),
-      h('p', { class: 'muted' }, book.title),
-      h('button', { class: 'btn primary wide big-btn', onclick: () => { close(); startSession(book); } }, 'Start reading session'),
-      h('button', { class: 'btn wide big-btn', onclick: () => {
-        try { localStorage.setItem('rd-notyet', localDate()); } catch { /* ignore */ }
-        close();
-      } }, 'Not yet')));
-  document.body.append(wrap);
 }
 
 function scheduleMidnight() {
@@ -218,10 +190,6 @@ function countUp(el, to) {
   requestAnimationFrame(step);
 }
 
-function notYetToday() {
-  try { return localStorage.getItem('rd-notyet') === localDate(); } catch { return false; }
-}
-
 function nowScreen() {
   const today = localDate();
   const st = streak(data.sessions, today);
@@ -270,10 +238,11 @@ function nowScreen() {
   const hello = h('h1', { class: 'hello' }, hour < 5 ? 'Still up?' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening');
   countUp(streakCard.querySelector('.streak-num'), st);
 
+  // One primary action: the focus hero comes first, everything else sits quieter below it.
   return h('div', { class: 'stack' },
     hello,
-    streakCard,
     book ? currentBookCard(book, readToday) : nextBookCard(),
+    streakCard,
     fbConfigured() && homeFriends({ myStreak: st, openMe: () => go('me') }),
     goals,
     book && h('button', { class: 'btn ghost wide', onclick: addBookSheet }, '+ Save a book for later'),
@@ -284,53 +253,48 @@ function nowScreen() {
 }
 
 function currentBookCard(book, readToday) {
-  let question;
-  if (readToday) {
-    const today = localDate();
-    // Not during a trip: the read that started it holds the streak across the away days.
-    const undoable = !farFromHome(data.sessions, today).until && data.sessions.some((s) => s.bookId === book.id && s.date === today && s.read === true);
-    question = h('div', { class: 'checkin done' },
-      h('p', null, 'You read today.'),
-      undoable && h('button', { class: 'link-btn', onclick: () => undoToday(book) }, 'Undo'));
-    question = h('div', null, question,
-      h('button', { class: 'btn wide session-again', onclick: () => startSession(book) }, 'Start a reading session'));
-  } else if (awayDates(data.sessions).has(localDate())) {
-    question = h('div', { class: 'checkin' },
-      h('p', { class: 'muted' }, 'Far from home today. Your streak is safe.'),
-      h('button', { class: 'btn wide', onclick: () => startSession(book) }, 'Start a reading session'));
-  } else if (notYetToday()) {
-    question = h('div', { class: 'checkin' },
-      h('p', { class: 'muted' }, 'No problem - start a session when you\'re ready to read.'),
-      h('button', { class: 'btn primary wide', onclick: () => startSession(book) }, 'Start reading session'));
-  } else {
-    question = h('div', { class: 'checkin' },
-      h('p', { class: 'question' }, 'Ready to read today?'),
-      h('div', { class: 'actions' },
-        h('button', { class: 'btn primary', onclick: () => startSession(book) }, 'Start reading session'),
-        h('button', { class: 'btn', onclick: () => { try { localStorage.setItem('rd-notyet', localDate()); } catch { /* ignore */ } render(); } }, 'Not yet')));
-  }
-  return h('div', { class: 'card current' },
+  const today = localDate();
+  const awayToday = awayDates(data.sessions).has(today);
+  // Not during a trip: the read that started it holds the streak across the away days.
+  const undoable = readToday && !farFromHome(data.sessions, today).until && data.sessions.some((s) => s.bookId === book.id && s.date === today && s.read === true);
+  const start = h('button', { class: `btn wide focus-start${readToday ? '' : ' primary'}`, onclick: () => startSession(book) },
+    h('span', { class: 'focus-start-ring', 'aria-hidden': 'true' }),
+    readToday ? 'Read again' : 'Start 5-min focus');
+  return h('div', { class: 'card current focus-hero' },
     h('div', { class: 'current-top' },
       cover(book),
       h('div', null,
         h('div', { class: 'eyebrow' }, 'Reading now'),
         h('h2', null, book.title),
         book.author && h('div', { class: 'muted' }, book.author))),
-    question,
-    h('div', { class: 'actions' },
-      h('button', { class: 'btn', onclick: () => openMyBook(book.id) }, 'Notebook'),
-      fbConfigured() && bookKeyOf(book) && h('button', { class: 'btn', onclick: () => openBookPageFor(book) }, '★ Reviews'),
-      h('button', { class: 'btn', onclick: () => finishSheet(book) }, 'Finished')));
+    readToday && h('div', { class: 'checkin done' },
+      h('p', null, 'You read today ✓'),
+      undoable && h('button', { class: 'link-btn', onclick: () => undoToday(book) }, 'Undo')),
+    awayToday && !readToday && h('p', { class: 'muted small' }, 'Far from home today. Your streak is safe.'),
+    start,
+    h('div', { class: 'quiet-actions' },
+      // Once there are session notes, they're what the notebook opens on - not a blank page.
+      h('button', { class: 'link-btn', onclick: () => openMyBook(book.id, data.blocks.some((b) => b.bookId === book.id && b.sessionId) ? 'comments' : 'notebook') }, 'Notebook'),
+      fbConfigured() && bookKeyOf(book) && h('button', { class: 'link-btn', onclick: () => openBookPageFor(book) }, 'Reviews'),
+      h('button', { class: 'link-btn', onclick: () => finishSheet(book) }, 'Finished it')));
 }
+
+// Dev only: http://localhost:8790/?fast makes sessions 10 seconds, to test the whole flow quickly.
+const FAST = ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).has('fast');
 
 // Today counts only after a 5-minute session runs down in the app (session.js).
 // awayDays: this is the 10-minute read that switches on Far from home for that many days.
 function startSession(book, { awayDays = 0 } = {}) {
   const minutes = awayDays ? 10 : 5;
+  const today = localDate();
+  // The newest note's prompt is never asked twice in a row; nth rotates prompts within a day.
+  const lastNote = data.blocks.filter((b) => b.bookId === book.id && b.promptId).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+  const nth = data.sessions.filter((s) => s.bookId === book.id && s.date === today && s.read === true).length;
   readingSession(book, {
     cover,
-    durationMs: minutes * 60 * 1000,
-    stopped: awayDays ? 'Far from home won\'t be switched on.' : undefined,
+    prompt: pickPrompt({ bookId: book.id, date: today, nth, lastId: lastNote?.promptId || null }),
+    durationMs: FAST ? 10_000 : minutes * 60 * 1000,
+    stopped: awayDays ? 'Far from home won\'t be switched on.' : readingDates(data.sessions).has(today) ? 'This session won\'t be saved.' : undefined,
     complete: async () => {
       const today = localDate(); // the date it finished, even if it started before midnight
       // Saved even if today already counts (a second session, another tab): the streak counts days,
@@ -346,12 +310,14 @@ function startSession(book, { awayDays = 0 } = {}) {
     addMinutes: async (id, minutes) => {
       if (await store.get('sessions', id)) await store.save('sessions', { id, minutes }); // undone meanwhile: leave it
     },
-    openNotebook: () => openMyBook(book.id),
-    onClose: (finished) => {
-      // Stopped or left early: don't ask "Did you read today?" straight away again.
-      if (!finished && !awayDays) try { localStorage.setItem('rd-notyet', localDate()); } catch { /* ignore */ }
-      pendingRender = true; maybeRender();
+    setMood: async (id, mood) => {
+      if (await store.get('sessions', id)) await store.save('sessions', { id, mood });
     },
+    // A comment (or quote) block: the kinds every installed version already keeps and shows.
+    saveNote: async ({ sessionId, text, promptId, kind }) => {
+      await store.save('blocks', { bookId: book.id, type: kind === 'quote' ? 'quote' : 'comment', text, lesson: false, createdAt: Date.now(), sessionId, promptId });
+    },
+    onClose: () => { pendingRender = true; maybeRender(); },
   });
 }
 
@@ -1080,10 +1046,10 @@ async function boot() {
   // Something he writes or draws is finished once focus leaves it or "Done" is tapped.
   document.addEventListener('focusout', () => setTimeout(maybeRender, 0));
   document.addEventListener('click', (e) => { if (e.target.closest?.('.btn.primary, .tabbar button, .seg')) buzz(); }, true);
-  document.addEventListener('click', () => setTimeout(() => { maybeRender(); maybeCheckin(); }, 0));
+  document.addEventListener('click', () => setTimeout(maybeRender, 0));
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState === 'hidden') await flushNotebook(); // keep a half-finished drawing
-    else { schedulePublish(); if (!busy.current() && !sessionOpen()) render(); } // a new day: "Not yet" resets, streak updates
+    else { schedulePublish(); if (!busy.current() && !sessionOpen()) render(); } // a new day: the streak updates
   });
   window.addEventListener('pagehide', () => { flushNotebook(); });
   let askedHandle = false, lastAccount = '';

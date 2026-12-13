@@ -13,6 +13,10 @@ function isRev(r) {
 }
 
 function str(v, max = MAX_TEXT) { return v === undefined || v === null || (typeof v === 'string' && v.length <= max); }
+// Optional string that may NOT be null. Moods and prompt ids are checked as short strings only,
+// never against today's list: a record that fails here is dropped whole on restore and sync, so a
+// mood added by a later version must never cost an older phone a reading day.
+function optStr(v, max) { return v === undefined || (typeof v === 'string' && v.length <= max); }
 function num(v, lo, hi) { return v === undefined || v === null || (Number.isFinite(v) && v >= lo && v <= hi); }
 
 const checks = {
@@ -25,9 +29,11 @@ const checks = {
     (r.lesson === undefined || typeof r.lesson === 'boolean') && num(r.createdAt, 0, 1e14) &&
     (r.rank === undefined || r.rank === '' || (typeof r.rank === 'string' && RANK.test(r.rank))) &&
     (r.drawingId === undefined || r.drawingId === null || UUID.test(r.drawingId)) &&
-    (r.rankRev === undefined || isRev(r.rankRev)),
+    (r.rankRev === undefined || isRev(r.rankRev)) &&
+    (r.sessionId === undefined || (typeof r.sessionId === 'string' && UUID.test(r.sessionId))) && optStr(r.promptId, 20),
   sessions: (r) => typeof r.bookId === 'string' && UUID.test(r.bookId) && typeof r.date === 'string' &&
-    DATE.test(r.date) && (r.read === undefined || typeof r.read === 'boolean') && (r.away === undefined || typeof r.away === 'boolean') && num(r.pages, 0, 10000) && num(r.minutes, 0, 1440) && num(r.toPage, 0, 100000),
+    DATE.test(r.date) && (r.read === undefined || typeof r.read === 'boolean') && (r.away === undefined || typeof r.away === 'boolean') && num(r.pages, 0, 10000) && num(r.minutes, 0, 1440) && num(r.toPage, 0, 100000) &&
+    optStr(r.mood, 20),
 };
 
 // maxT: revisions after this are forged or from a broken clock and are rejected, not clamped.
