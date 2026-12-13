@@ -48,3 +48,85 @@ export function ringOffset(elapsed, duration, circumference) {
 export function cleanNote(text) {
   return String(text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_NOTE);
 }
+
+// ---------- 3.3: notes timeline and recap ----------
+
+// Shorten to max characters (counted as code points, so an emoji is never cut in half).
+export function clip(text, max) {
+  const chars = [...String(text)];
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('');
+}
+
+const NOTE_TYPES = ['comment', 'text', 'quote', 'lesson'];
+export const isNote = (b) => !b.deleted && NOTE_TYPES.includes(b.type) && !!String(b.text || '').trim();
+
+function localDay(ms) {
+  const d = new Date(ms), p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+// The live sessions by id, for joining a note to its session (mood, date).
+export function sessionsById(sessions) {
+  const m = new Map();
+  for (const s of sessions) if (!s.deleted) m.set(s.id, s);
+  return m;
+}
+
+// The day a note belongs to: its session's date, else the device-local day it was written
+// (1.x notes have neither and return null).
+export function noteDate(block, byId) {
+  const s = block.sessionId && byId.get(block.sessionId);
+  if (s?.date) return s.date;
+  return block.createdAt ? localDay(block.createdAt) : null;
+}
+
+// Newest first, the same order everywhere: written time, then day, then id.
+export function sortNotes(blocks, byId) {
+  return [...blocks].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)
+    || String(noteDate(b, byId) || '').localeCompare(String(noteDate(a, byId) || ''))
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+// The note to recall before a session: the newest one for this book. null = no recap.
+export function recapFor(blocks, sessions, bookId) {
+  const byId = sessionsById(sessions);
+  const note = sortNotes(blocks.filter((b) => b.bookId === bookId && isNote(b)), byId)[0];
+  if (!note) return null;
+  const s = note.sessionId && byId.get(note.sessionId);
+  const text = String(note.text).trim();
+  return {
+    text: clip(text, 200),
+    date: noteDate(note, byId),
+    prompt: promptById(note.promptId)?.text || null,
+    mood: moodById(s?.mood),
+    isQuote: note.type === 'quote',
+  };
+}
+
+function shiftDay(dateStr, n) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return localDay(new Date(y, m - 1, d + n).getTime());
+}
+
+export function dayLabel(date, today) {
+  if (date === today) return 'Today';
+  if (date === shiftDay(today, -1)) return 'Yesterday';
+  const [y, m, d] = date.split('-').map(Number);
+  const dt = new Date(y, m - 1, d, 12);
+  const sameYear = y === Number(today.slice(0, 4));
+  return dt.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) });
+}
+
+// [{ day, label, items }] newest day first; notes without a day go last, under "Earlier".
+export function groupByDay(blocks, sessions, today) {
+  const byId = sessionsById(sessions);
+  const groups = new Map();
+  for (const b of sortNotes(blocks, byId)) {
+    const day = noteDate(b, byId);
+    if (!groups.has(day)) groups.set(day, []);
+    groups.get(day).push(b);
+  }
+  return [...groups.keys()]
+    .sort((a, b) => (a === null ? 1 : b === null ? -1 : b.localeCompare(a)))
+    .map((day) => ({ day, label: day === null ? 'Earlier' : dayLabel(day, today), items: groups.get(day) }));
+}

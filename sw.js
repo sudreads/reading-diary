@@ -20,13 +20,45 @@ function readingDates(sessions) {
 function awayDates(sessions) {
   return new Set(sessions.filter((r) => !r.deleted).filter((s) => s.away === true).map((s) => s.date));
 }
-function streak(sessions, today = localDate()) {
+const FREEZE_FROM = '2026-12-13'; // launch day: everyone gets FREEZE_START here
+const FREEZE_EVERY = 7;           // reading days in a row that earn one freeze
+const FREEZE_MAX = 2;
+const FREEZE_START = 1;
+
+// One pass over every day from the first record (or launch day) to today.
+// Day states, in order: read > away > frozen > missed. Today unread never spends a freeze.
+// run: the streak, best: the longest run, bank: freezes ready, frozen: days a freeze covered.
+function streakState(sessions, today = localDate()) {
   const dates = readingDates(sessions), away = awayDates(sessions);
-  let day = dates.has(today) || away.has(today) ? today : addDays(today, -1);
-  let n = 0;
-  while (dates.has(day) || away.has(day)) { if (dates.has(day)) n++; day = addDays(day, -1); }
-  return n;
+  let first = FREEZE_FROM;
+  for (const d of dates) if (d < first) first = d;
+  for (const d of away) if (d < first) first = d;
+  const frozen = new Set();
+  let run = 0, best = 0, bank = 0;
+  if (first > today) return { run, best, bank, frozen };
+  for (let day = first; day <= today; day = addDays(day, 1)) {
+    if (day === FREEZE_FROM) bank = FREEZE_START;
+    const after = day >= FREEZE_FROM;
+    if (dates.has(day)) {
+      run++;
+      if (run > best) best = run;
+      if (after && run % FREEZE_EVERY === 0 && bank < FREEZE_MAX) bank++;
+    } else if (away.has(day) || day === today) {
+      // stepped over: neither counts nor breaks (today isn't over yet)
+    } else if (after && bank > 0) {
+      bank--;
+      frozen.add(day);
+    } else {
+      run = 0;
+    }
+  }
+  return { run, best, bank, frozen };
 }
+
+function streak(sessions, today = localDate()) { return streakState(sessions, today).run; }
+function bestStreak(sessions, today = localDate()) { return streakState(sessions, today).best; }
+function freezesLeft(sessions, today = localDate()) { return streakState(sessions, today).bank; }
+function freezeDates(sessions, today = localDate()) { return streakState(sessions, today).frozen; }
 function decideReminder({ sessions, remindersOn, lastReminder, now = new Date() }) {
   const hour = now.getHours() + now.getMinutes() / 60;
   if (hour < QUIET_UNTIL || hour >= QUIET_FROM) return { send: false, why: 'night' };
@@ -44,7 +76,7 @@ function reminderText(streakDays) {
 }
 // ---- END copy ----
 
-const CACHE = 'rd-v29';
+const CACHE = 'rd-v30';
 const SHELL = [
   './', 'index.html', 'privacy.html', 'app.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
   'fonts/caveat-500-latin.woff2',

@@ -1,9 +1,9 @@
 import * as store from './store.js';
 import * as syncer from './syncer.js';
 import { h, s, clear, fill, toast, sheet, ago, confetti, icon, hueOf, buzz, ask } from './dom.js';
-import { streak, bestStreak, streakNudge, MILESTONES, readingDates, awayDates, farFromHome, awayRecord, AWAY_MAX_DAYS, lessonOfDay, localDate, addDays } from './derive.js';
+import { streak, streakState, daysToNextFreeze, FREEZE_EVERY, FREEZE_MAX, streakNudge, MILESTONES, readingDates, awayDates, farFromHome, awayRecord, AWAY_MAX_DAYS, lessonOfDay, localDate, addDays } from './derive.js';
 import { validateBackup } from './validate.js';
-import { notebookView, commentsView, pagesOf, flushNotebook, resetNotebook, isLessonBlock } from './notebook.js';
+import { notebookView, commentsView, allNotesView, pagesOf, flushNotebook, resetNotebook, isLessonBlock } from './notebook.js';
 import { isConfigured, hasToken as hasDriveToken } from './drive.js';
 import { isConfigured as fbConfigured, ensureCatalog } from './firebase.js';
 import { bookKeyOf } from './catalog.js';
@@ -13,10 +13,10 @@ import { handleSheet, adminPanel } from './reviews.js';
 import { friendsCard, homeFriends, schedulePublish } from './friends.js';
 import { shareStreak } from './share.js';
 import { readingSession, sessionOpen } from './session.js';
-import { pickPrompt } from './focus.js';
+import { pickPrompt, recapFor, dayLabel } from './focus.js';
 import { eraseMessage } from './erase.js';
 
-const VERSION = '3.2';
+const VERSION = '3.3';
 const TABS = [
   { id: 'home', label: 'Read', icon: 'home' },
   { id: 'explore', label: 'Explore', icon: 'search' },
@@ -26,7 +26,7 @@ const TABS = [
 // 1.x tab names, so a remembered tab still opens somewhere sensible after the update.
 const OLD_TABS = { now: 'home', journal: 'books', trophies: 'books', settings: 'me' };
 
-const ui = { tab: 'home', bookId: null, bookView: null, booksSection: 'shelf', section: 'notebook', page: {}, gated: false };
+const ui = { tab: 'home', bookId: null, bookView: null, booksSection: 'shelf', notesFilter: null, section: 'notebook', page: {}, gated: false };
 let data = { books: [], blocks: [], sessions: [] };
 
 const main = () => document.getElementById('main');
@@ -192,7 +192,8 @@ function countUp(el, to) {
 
 function nowScreen() {
   const today = localDate();
-  const st = streak(data.sessions, today);
+  const ss = streakState(data.sessions, today);
+  const st = ss.run;
   const dates = readingDates(data.sessions);
   const readToday = dates.has(today);
   const away = awayDates(data.sessions);
@@ -219,13 +220,20 @@ function nowScreen() {
         const how = await shareStreak({ streak: st, title: book?.title || '', handle: syncer.state.handle });
         if (how === 'saved') toast('Saved to your downloads');
       } }, icon('share'), 'Share')),
-    h('p', { class: 'streak-nudge' }, streakNudge({ streak: st, readToday, awayToday: away.has(today), hour: new Date().getHours() })),
-    h('div', { class: 'week', 'aria-label': 'Last 7 days' }, week.map((d) => h('div', { class: `day${dates.has(d) ? ' on' : away.has(d) ? ' away' : ''}${d === today ? ' today' : ''}` },
-      h('span', { class: 'dot' }), h('span', { class: 'muted tiny' }, new Date(`${d}T12:00`).toLocaleDateString(undefined, { weekday: 'narrow' }))))),
+    h('p', { class: 'streak-nudge' }, streakNudge({ streak: st, readToday, awayToday: away.has(today), hour: new Date().getHours(), frozeYesterday: ss.frozen.has(addDays(today, -1)) })),
+    // One state per day, in this order: read > away > frozen.
+    h('div', { class: 'week', 'aria-label': 'Last 7 days' }, week.map((d) => {
+      const state = dates.has(d) ? 'on' : away.has(d) ? 'away' : ss.frozen.has(d) ? 'frozen' : '';
+      const name = { on: 'read', away: 'away', frozen: 'saved by a freeze', '': d === today ? 'not yet' : 'missed' }[state];
+      return h('div', { class: `day${state ? ` ${state}` : ''}${d === today ? ' today' : ''}`, role: 'img', 'aria-label': `${new Date(`${d}T12:00`).toLocaleDateString(undefined, { weekday: 'long' })}: ${name}` },
+        h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', { class: 'muted tiny', 'aria-hidden': 'true' }, new Date(`${d}T12:00`).toLocaleDateString(undefined, { weekday: 'narrow' })));
+    })),
+    h('button', { class: `freeze-pill${ss.bank ? '' : ' empty'}`, onclick: () => freezeSheet(ss) },
+      ss.bank ? `❄ ${ss.bank} freeze${ss.bank === 1 ? '' : 's'} ready` : `No freezes ${ss.frozen.size ? 'left' : 'yet'} - ${daysToNextFreeze(st)} reading day${daysToNextFreeze(st) === 1 ? '' : 's'} to the next`),
     trip.until && h('p', { class: 'muted small' }, `Far from home until ${shortDate(trip.until)}. Your streak is safe.`));
 
   // Streak goals: the ones reached stay lit even after a streak ends (they count your best run).
-  const best = bestStreak(data.sessions);
+  const best = ss.best;
   const next = MILESTONES.find((m) => m > st);
   const goals = h('div', { class: 'card goals' },
     h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Streak goals'),
@@ -250,6 +258,14 @@ function nowScreen() {
       h('div', { class: 'eyebrow' }, 'Lesson of the day'),
       h('p', { class: 'lesson-text' }, lesson.text),
       h('div', { class: 'muted' }, `from ${bookTitle(lesson.bookId)}`)));
+}
+
+function freezeSheet(ss) {
+  sheet('Streak freezes', h('div', { class: 'stack' },
+    h('p', { class: 'freeze-big' }, `❄ ${ss.bank} of ${FREEZE_MAX}`),
+    h('p', null, `Every ${FREEZE_EVERY} days in a row earns a freeze (you can hold ${FREEZE_MAX}).`),
+    h('p', null, 'If you miss a day, a freeze is used automatically and your streak keeps going. Days on a trip use Far from home instead.'),
+    ss.frozen.size > 0 && h('p', { class: 'muted small' }, `Freezes have saved ${ss.frozen.size} day${ss.frozen.size === 1 ? '' : 's'} so far.`)));
 }
 
 function currentBookCard(book, readToday) {
@@ -293,6 +309,7 @@ function startSession(book, { awayDays = 0 } = {}) {
   readingSession(book, {
     cover,
     prompt: pickPrompt({ bookId: book.id, date: today, nth, lastId: lastNote?.promptId || null }),
+    recap: (() => { const r = recapFor(data.blocks, data.sessions, book.id); return r && { ...r, when: r.date ? dayLabel(r.date, today) : '' }; })(),
     durationMs: FAST ? 10_000 : minutes * 60 * 1000,
     stopped: awayDays ? 'Far from home won\'t be switched on.' : readingDates(data.sessions).has(today) ? 'This session won\'t be saved.' : undefined,
     complete: async () => {
@@ -428,8 +445,14 @@ function booksScreen() {
   ui.bookView = null;
   const seg = (id, label) => h('button', { class: `seg${ui.booksSection === id ? ' on' : ''}`, onclick: () => { ui.booksSection = id; render(); } }, label);
   return h('div', { class: 'stack' },
-    h('div', { class: 'segmented' }, seg('shelf', 'Shelf'), seg('road', 'Trophy road')),
-    ui.booksSection === 'road' ? trophyScreen() : shelf());
+    h('div', { class: 'segmented' }, seg('shelf', 'Shelf'), seg('notes', 'Notes'), seg('road', 'Trophy road')),
+    ui.booksSection === 'road' ? trophyScreen()
+      : ui.booksSection === 'notes' ? allNotesView({
+        books: data.books, blocks: data.blocks, sessions: data.sessions, today: localDate(), cover,
+        openBook: (id) => openMyBook(id, 'comments'),
+        filter: ui.notesFilter, setFilter: (id) => { ui.notesFilter = id; render(); },
+      })
+        : shelf());
 }
 
 function shelf() {
@@ -466,9 +489,9 @@ function bookDiary(book) {
           bookKeyOf(book) && h('button', { class: 'btn small', onclick: () => openBookPageFor(book) }, 'Book page'),
           book.status === 'finished' && h('button', { class: 'btn small', onclick: () => trophySheet(book) }, 'My review'),
           h('button', { class: 'icon-btn', 'aria-label': `Remove ${book.title}`, onclick: () => removeWholeBook(book) }, icon('trash'))))),
-    h('div', { class: 'segmented' }, section('notebook', 'Notebook'), section('comments', 'Comments')),
-    ui.section === 'comments'
-      ? commentsView({ book, blocks: data.blocks })
+    h('div', { class: 'segmented' }, section('notebook', 'Notebook'), section('comments', 'Notes')),
+    ui.section === 'comments' // route key kept from 3.2; the tab is called Notes now
+      ? commentsView({ book, blocks: data.blocks, sessions: data.sessions, today: localDate() })
       : notebookView({
         book, pages, pageIndex: ui.page[book.id] ?? Math.max(0, pages.length - 1),
         setPage: (i) => { ui.page[book.id] = i; render(); }, quiet, isBusy: busy,

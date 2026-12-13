@@ -7,6 +7,7 @@ import * as syncer from './syncer.js';
 import { h, toast, icon, ask } from './dom.js';
 import { rankBetween, compareRanked } from './rank.js';
 import { MAX_DRAWING_BYTES } from './validate.js';
+import { isNote, sessionsById, groupByDay, moodById, promptById, clip } from './focus.js';
 
 const W = 1080, H = 1440;
 const COLORS = ['#1d1b16', '#c2410c', '#1d4ed8', '#15803d', '#ffffff'];
@@ -218,35 +219,86 @@ export function notebookView({ book, pages, pageIndex, setPage, quiet, isBusy })
   return h('div', { class: 'notebook' }, nav, paper, tools);
 }
 
-export function commentsView({ book, blocks }) {
-  // Comments, plus 1.0 notes/quotes/lessons, which are shown here and never rewritten.
-  const items = blocks.filter((b) => b.bookId === book.id && ['comment', 'text', 'quote', 'lesson'].includes(b.type))
-    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0) || (a.id < b.id ? 1 : -1));
-  const input = h('textarea', { rows: '2', maxlength: '20000', placeholder: 'Add a comment about this book…' });
+// ---------- Notes: a timeline by day (3.3) ----------
+// Session notes, free comments and 1.0 notes/quotes/lessons, newest first under day headers.
+// The composer folds into "+ Add a note" so the timeline leads; the draft survives redraws.
+const drafts = new Map(); // bookId -> { open, text }
+
+function noteItem(c, byId, { book = null, cover = null, onBook = null } = {}) {
+  const isLesson = c.type === 'lesson' || c.lesson === true;
+  const s = c.sessionId && byId.get(c.sessionId);
+  const mood = moodById(s?.mood);
+  const prompt = promptById(c.promptId);
+  const time = c.createdAt ? new Date(c.createdAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+  return h('article', { class: `comment note${isLesson ? ' lesson' : ''}` },
+    h('div', { class: 'comment-head' },
+      book && h('button', { class: 'note-book', onclick: () => onBook?.(book) }, cover(book, 'cover-xs'), h('span', null, book.title)),
+      time && h('span', { class: 'muted small' }, time),
+      mood && h('span', { class: 'note-mood', title: mood.label, 'aria-label': mood.label }, mood.emoji),
+      isLesson && h('span', { class: 'badge' }, 'Lesson'),
+      h('button', { class: 'icon-btn', 'aria-label': 'Delete note', onclick: async () => { if (await ask('Delete this note?', { yes: 'Delete', danger: true })) await store.remove('blocks', c.id); } }, icon('trash'))),
+    prompt && h('p', { class: 'muted small note-prompt' }, prompt.text),
+    h('p', { class: `comment-text${c.type === 'quote' ? ' quote' : ''}` }, c.text || ''));
+}
+
+function timeline(notes, sessions, today, opts = {}) {
+  const byId = sessionsById(sessions);
+  return groupByDay(notes, sessions, today).map((g) => h('section', { class: 'note-day' },
+    h('h3', { class: 'note-day-label' }, g.label),
+    h('div', { class: 'stack' }, g.items.map((c) => noteItem(c, byId, opts.bookOf ? { book: opts.bookOf(c), cover: opts.cover, onBook: opts.onBook } : {})))));
+}
+
+export function commentsView({ book, blocks, sessions = [], today }) {
+  const notes = blocks.filter((b) => b.bookId === book.id && isNote(b));
+  const d = drafts.get(book.id) || { open: false, text: '' };
+  drafts.set(book.id, d);
+  const input = h('textarea', { rows: '2', maxlength: '20000', placeholder: 'Write a note about this book…', 'aria-label': 'New note', id: `note-new-${book.id}` });
+  input.value = d.text;
+  input.addEventListener('input', () => { d.text = input.value; });
   let lesson = false;
   const lessonBtn = h('button', { class: 'chip', 'aria-pressed': 'false', onclick: () => {
     lesson = !lesson;
     lessonBtn.classList.toggle('on', lesson);
     lessonBtn.setAttribute('aria-pressed', String(lesson));
   } }, 'It\'s a lesson');
+  const composer = h('div', { class: 'card composer', hidden: !d.open }, input,
+    h('div', { class: 'composer-row' }, lessonBtn,
+      h('button', { class: 'btn primary', onclick: async () => {
+        const text = input.value.trim();
+        if (!text) return toast('Write something first');
+        await store.save('blocks', { bookId: book.id, type: 'comment', text, lesson, createdAt: Date.now() });
+        d.text = ''; d.open = false; // only once it's saved: a failed write keeps the draft
+        input.value = ''; composer.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false'); toggle.textContent = '+ Add a note';
+      } }, 'Save note')));
+  const toggle = h('button', { class: 'btn ghost wide', 'aria-expanded': String(d.open), 'aria-controls': `note-new-${book.id}`, onclick: () => {
+    d.open = !d.open;
+    composer.hidden = !d.open;
+    toggle.setAttribute('aria-expanded', String(d.open));
+    toggle.textContent = d.open ? 'Close' : '+ Add a note';
+    if (d.open) input.focus();
+  } }, d.open ? 'Close' : '+ Add a note');
 
   return h('div', { class: 'stack' },
-    h('div', { class: 'card composer' }, input,
-      h('div', { class: 'composer-row' }, lessonBtn,
-        h('button', { class: 'btn primary', onclick: async () => {
-          const text = input.value.trim();
-          if (!text) return toast('Write something first');
-          await store.save('blocks', { bookId: book.id, type: 'comment', text, lesson, createdAt: Date.now() });
-        } }, 'Post'))),
-    items.length ? items.map((c) => {
-      const isLesson = c.type === 'lesson' || c.lesson === true;
-      return h('article', { class: `comment${isLesson ? ' lesson' : ''}` },
-        h('div', { class: 'comment-head' },
-          h('span', { class: 'muted small' }, c.createdAt ? new Date(c.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''),
-          isLesson && h('span', { class: 'badge' }, 'Lesson'),
-          h('button', { class: 'icon-btn', 'aria-label': 'Delete comment', onclick: async () => { if (await ask('Delete this comment?', { yes: 'Delete', danger: true })) await store.remove('blocks', c.id); } }, icon('trash'))),
-        h('p', { class: `comment-text${c.type === 'quote' ? ' quote' : ''}` }, c.text || ''));
-    }) : h('p', { class: 'muted center' }, 'No comments yet. What do you think of the book so far?'));
+    toggle, composer,
+    notes.length ? timeline(notes, sessions, today)
+      : h('p', { class: 'muted center' }, 'No notes yet. Finish a 5-minute focus session and save one sentence - it lands here.'));
+}
+
+// Every note from every book on one timeline, with a filter per book.
+export function allNotesView({ books, blocks, sessions, today, cover, openBook, filter, setFilter }) {
+  const bookById = new Map(books.map((b) => [b.id, b]));
+  const all = blocks.filter((b) => isNote(b) && bookById.has(b.bookId));
+  const withNotes = books.filter((b) => all.some((n) => n.bookId === b.id));
+  const shown = filter && bookById.has(filter) ? all.filter((n) => n.bookId === filter) : all;
+  const chip = (id, label) => h('button', { class: `chip${(filter || null) === id ? ' on' : ''}`, 'aria-pressed': String((filter || null) === id), onclick: () => setFilter(id) }, label);
+  if (!all.length) {
+    return h('div', { class: 'card hero' }, h('h2', null, 'No notes yet'),
+      h('p', { class: 'muted' }, 'After each 5-minute focus session, save one sentence. Every note from every book collects here, by day.'));
+  }
+  return h('div', { class: 'stack' },
+    withNotes.length > 1 && h('div', { class: 'chips', role: 'group', 'aria-label': 'Show notes from' }, chip(null, 'All'), withNotes.map((b) => chip(b.id, clip(b.title, 24)))),
+    timeline(shown, sessions, today, { bookOf: (n) => bookById.get(n.bookId), cover, onBook: (b) => openBook(b.id) }));
 }
 
 export function isLessonBlock(b) {

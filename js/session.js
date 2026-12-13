@@ -12,6 +12,7 @@ import { voiceSupported, listen } from './voice.js';
 export const SESSION_MS = 5 * 60 * 1000;
 const MAX_MS = 1440 * 60 * 1000; // the most minutes a session record may hold
 const R = 112, CIRC = 2 * Math.PI * R;
+const RECAP_MS = 10_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Pure timer, driven by a monotonic clock so wall-clock changes can't add or remove time.
@@ -55,14 +56,17 @@ const setPref = (key, v) => { try { localStorage.setItem(key, v); } catch { /* n
 // setMood(sessionId, mood) and saveNote({ sessionId, text, promptId, kind }): the micro-prompt's
 // two writes; both may throw, and then the prompt stays open with nothing lost.
 // prompt: { id, kind, text } from focus.js pickPrompt, or null for no prompt line.
+// recap: { text, when, prompt, mood, isQuote } (focus.js recapFor + a day label), or null: the
+// 10-second "last time" warm-up shown before the countdown starts.
 // durationMs: length of the countdown. stopped: what stopping early costs, in one sentence.
 // addMinutes(id, minutes): records how long "Keep reading" ran. All owned by app.js.
 // onClose(finished): finished is false when he stopped or left before 0:00.
-export function readingSession(book, { cover, complete, addMinutes, setMood, saveNote, prompt = null, onClose, durationMs = SESSION_MS, stopped = 'Today isn\'t counted yet.' }) {
+export function readingSession(book, { cover, complete, addMinutes, setMood, saveNote, prompt = null, recap = null, onClose, durationMs = SESSION_MS, stopped = 'Today isn\'t counted yet.' }) {
   if (open) return;
   open = true;
   const timer = createTimer();
-  let phase = 'counting'; // counting -> done -> extra -> closed
+  let phase = recap ? 'recap' : 'counting'; // (recap ->) counting -> done -> extra -> closed
+  let recapTimer = null, recapTick = null;
   let locked = false, lock = null, epoch = 0, tick = null, savedId = null;
   let sound = savedSound();
   let stopVoice = null;
@@ -82,11 +86,13 @@ export function readingSession(book, { cover, complete, addMinutes, setMood, sav
   const soundGroup = h('div', { class: 'chips', role: 'radiogroup', 'aria-label': 'Focus sound' }, soundBtns);
   const stopBtn = h('button', { class: 'link-btn', type: 'button', onclick: stop }, 'Stop session');
 
-  const card = h('div', { class: 'checkin-card focus-card' },
+  const focusKids = () => [
     h('div', { class: 'focus-book' }, cover(book, 'cover mini'), h('div', null, h('div', { class: 'eyebrow' }, 'Focus'), h('h2', null, book.title))),
     ring, note,
     h('div', { class: 'focus-controls' }, pulseBtn, soundGroup),
-    stopBtn);
+    stopBtn];
+  const card = h('div', { class: 'checkin-card focus-card' });
+  if (phase === 'recap') showRecap(); else card.append(...focusKids());
   const wrap = h('div', { class: 'checkin-screen session-screen focus-screen', role: 'dialog', 'aria-label': 'Focus session' }, card);
   document.body.append(wrap);
 
@@ -141,9 +147,10 @@ export function readingSession(book, { cover, complete, addMinutes, setMood, sav
 
   function close() {
     if (phase === 'closed') return;
-    const finished = phase !== 'counting';
+    const finished = phase === 'done' || phase === 'extra';
     phase = 'closed';
     clearInterval(tick);
+    clearInterval(recapTick);
     dropLock();
     stopAmbient();
     stopVoice?.();
@@ -295,6 +302,7 @@ export function readingSession(book, { cover, complete, addMinutes, setMood, sav
   }
 
   function leave() {
+    if (phase === 'recap') { recapTimer.pause(); pauseAmbient(); return; }
     if (phase === 'counting' && locked) { close(); toastWhenBack(`Session stopped: you left the app. ${stopped}`); }
     else if (phase === 'counting') { timer.pause(); pauseAmbient(); }
     else if (phase === 'extra' && locked) endExtra();
@@ -303,6 +311,7 @@ export function readingSession(book, { cover, complete, addMinutes, setMood, sav
   }
   function onVisibility() {
     if (document.visibilityState === 'hidden') return leave();
+    if (phase === 'recap') { recapTimer.start(); if (sound !== 'off') resumeAmbient(); return; }
     if (phase === 'counting' || phase === 'extra') {
       timer.start(); paint(); takeLock();
       if (sound !== 'off') resumeAmbient(); // the same context, paused when he left
@@ -312,12 +321,45 @@ export function readingSession(book, { cover, complete, addMinutes, setMood, sav
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('pagehide', onHide);
 
-  // The clock starts only once we know whether the screen will stay awake, so the rule is settled.
-  takeLock().then(() => {
-    if (phase !== 'counting') return;
-    if (document.visibilityState === 'visible') timer.start();
-    tick = setInterval(paint, 500);
-  });
+  // ---------- the recap: 10 seconds with the last note, then the countdown starts by itself ----------
+  function showRecap() {
+    recapTimer = createTimer();
+    const bar = h('div', { class: 'recap-bar-fill' });
+    const go = h('button', { class: 'btn primary wide big-btn', type: 'button', onclick: beginCounting }, 'Start reading');
+    card.append(
+      h('div', { class: 'eyebrow' }, ['Last time', recap.when].filter(Boolean).join(' · '), recap.mood ? ` ${recap.mood.emoji}` : ''),
+      h('h2', { class: 'recap-book' }, book.title),
+      recap.prompt && h('p', { class: 'muted small recap-prompt' }, recap.prompt),
+      h('blockquote', { class: `recap-text${recap.isQuote ? ' quote' : ''}` }, recap.text),
+      h('p', { class: 'muted' }, 'Remember where you were?'),
+      h('div', { class: 'recap-bar', role: 'progressbar', 'aria-label': 'Starting soon', 'aria-valuemin': '0', 'aria-valuemax': '10' }, bar),
+      go,
+      h('button', { class: 'link-btn', type: 'button', onclick: close }, 'Not now'));
+    if (document.visibilityState === 'visible') recapTimer.start();
+    recapTick = setInterval(() => {
+      const el = recapTimer.elapsed();
+      bar.style.width = `${Math.min(100, (el / RECAP_MS) * 100)}%`;
+      bar.parentElement.setAttribute('aria-valuenow', String(Math.min(10, Math.floor(el / 1000))));
+      if (el >= RECAP_MS) beginCounting();
+    }, 100);
+    setTimeout(() => go.focus(), 50);
+  }
+
+  function beginCounting() {
+    if (phase !== 'recap' && phase !== 'counting') return;
+    if (phase === 'recap') {
+      clearInterval(recapTick);
+      phase = 'counting';
+      card.replaceChildren(...focusKids());
+    }
+    // The clock starts only once we know whether the screen will stay awake, so the rule is settled.
+    takeLock().then(() => {
+      if (phase !== 'counting' || tick) return;
+      if (document.visibilityState === 'visible') timer.start();
+      tick = setInterval(paint, 500);
+    });
+  }
+  if (phase === 'counting') beginCounting();
 }
 
 // A toast shown while the app is hidden would be gone before he sees it.
