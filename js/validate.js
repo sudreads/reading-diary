@@ -1,6 +1,7 @@
 // Backup files are untrusted input. Everything is checked before anything touches IndexedDB.
 
 import { safeCover, isBookKey } from './catalog.js';
+import { PUB_ID } from './learncore.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -17,20 +18,25 @@ function str(v, max = MAX_TEXT) { return v === undefined || v === null || (typeo
 // never against today's list: a record that fails here is dropped whole on restore and sync, so a
 // mood added by a later version must never cost an older phone a reading day.
 function optStr(v, max) { return v === undefined || (typeof v === 'string' && v.length <= max); }
+// 3.5: how far into a book (a whole percent), on books and on shared notes.
+function pct(v) { return v === undefined || (Number.isInteger(v) && v >= 0 && v <= 100); }
 function num(v, lo, hi) { return v === undefined || v === null || (Number.isFinite(v) && v >= lo && v <= hi); }
 
 const checks = {
   books: (r) => str(r.title, 500) && (r.title || '').length > 0 && str(r.author, 500) && str(r.comment) &&
     str(r.olKey, 100) && str(r.coverUrl, 500) && str(r.bookKey, 100) && str(r.isbn13, 13) &&
     (r.publicReview === undefined || typeof r.publicReview === 'boolean') &&
-    ['reading', 'finished', 'want'].includes(r.status) && num(r.rating, 0, 5) && num(r.totalPages, 0, 100000),
+    ['reading', 'finished', 'want'].includes(r.status) && num(r.rating, 0, 5) && num(r.totalPages, 0, 100000) &&
+    pct(r.progress),
   blocks: (r) => typeof r.bookId === 'string' && UUID.test(r.bookId) &&
     ['page', 'comment', 'text', 'quote', 'lesson', 'drawing'].includes(r.type) && str(r.text) &&
     (r.lesson === undefined || typeof r.lesson === 'boolean') && num(r.createdAt, 0, 1e14) &&
     (r.rank === undefined || r.rank === '' || (typeof r.rank === 'string' && RANK.test(r.rank))) &&
     (r.drawingId === undefined || r.drawingId === null || UUID.test(r.drawingId)) &&
     (r.rankRev === undefined || isRev(r.rankRev)) &&
-    (r.sessionId === undefined || (typeof r.sessionId === 'string' && UUID.test(r.sessionId))) && optStr(r.promptId, 20),
+    (r.sessionId === undefined || (typeof r.sessionId === 'string' && UUID.test(r.sessionId))) && optStr(r.promptId, 20) &&
+    (r.shared === undefined || typeof r.shared === 'boolean') && pct(r.sharedAt) &&
+    (r.lessonId === undefined || (typeof r.lessonId === 'string' && PUB_ID.test(r.lessonId))),
   sessions: (r) => typeof r.bookId === 'string' && UUID.test(r.bookId) && typeof r.date === 'string' &&
     DATE.test(r.date) && (r.read === undefined || typeof r.read === 'boolean') && (r.away === undefined || typeof r.away === 'boolean') && num(r.pages, 0, 10000) && num(r.minutes, 0, 1440) && num(r.toPage, 0, 100000) &&
     optStr(r.mood, 20),

@@ -8,6 +8,7 @@ import { h, fill, sheet, toast, ask } from './dom.js';
 import { searchBooks, bookDetails, plainText, bookKeyOf } from './catalog.js';
 import { averageOf, onePerReader, REPORT_REASONS } from './social.js';
 import { friendsActivity, friendSheet } from './friends.js';
+import { teachBoard, othersSection } from './learn.js';
 
 const monthYear = (ms) => (ms ? new Date(ms).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : '');
 const canRead = () => syncer.state.checked && (syncer.state.account === 'ready' || syncer.state.account === 'needs-handle');
@@ -41,8 +42,23 @@ async function loadFeed() {
   return feedCache;
 }
 
-// ctx: { cover, myBookFor(key), addToMyBooks(book, status), openMyBook(id), currentBook() }
+// Explore has two halves: Books (search, trending, reviews) and Teach (3.5).
+let exploreMode = 'books';
 export function exploreScreen(ctx) {
+  const body = h('div');
+  const teachCtx = { ...ctx, openBook: (key, hint) => bookPage(key, hint, ctx) };
+  const seg = (id, label) => h('button', { class: `seg${exploreMode === id ? ' on' : ''}`, 'aria-pressed': String(exploreMode === id), onclick: () => {
+    exploreMode = id;
+    for (const b of segs.children) { const on = b === segs.children[id === 'books' ? 0 : 1]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+    fill(body, exploreMode === 'teach' ? teachBoard(teachCtx) : booksView(ctx));
+  } }, label);
+  const segs = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Explore' }, seg('books', 'Books'), seg('teach', 'Teach'));
+  fill(body, exploreMode === 'teach' ? teachBoard(teachCtx) : booksView(ctx));
+  return h('div', { class: 'stack' }, segs, body);
+}
+
+// ctx: { cover, myBookFor(key), addToMyBooks(book, status), openMyBook(id), currentBook() }
+function booksView(ctx) {
   const input = h('input', { type: 'search', class: 'search-input', placeholder: 'Search any book or author', autocomplete: 'off', value: lastQuery, 'aria-label': 'Search books' });
   const results = h('div', { class: 'results-list' });
   const home = h('div', { class: 'stack' });
@@ -158,7 +174,7 @@ export function bookPage(key, hint, ctx) {
   const ratings = h('div', { class: 'card ratings' }, h('p', { class: 'muted' }, 'Loading reviews…'));
   const list = h('div', { class: 'stack' });
   const more = h('button', { class: 'btn wide', hidden: true }, 'Load more reviews');
-  body.append(top, action, desc, ratings, list, more);
+  body.append(top, action, desc, ratings, list, more, othersSection(key, ctx.myBookFor(key) || null));
 
   function drawTop() {
     fill(top, ctx.cover(book, 'cover-lg'),

@@ -76,12 +76,12 @@ function reminderText(streakDays) {
 }
 // ---- END copy ----
 
-const CACHE = 'rd-v31';
+const CACHE = 'rd-v32';
 const SHELL = [
   './', 'index.html', 'privacy.html', 'app.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
   'fonts/caveat-500-latin.woff2',
   'js/app.js', 'js/config.js', 'js/derive.js', 'js/dom.js', 'js/drive.js', 'js/merge.js', 'js/notebook.js',
-  'js/firebase.js', 'js/reviews.js', 'js/social.js', 'js/signout.js', 'js/dedupe.js', 'js/cloud.js', 'js/catalog.js', 'js/explore.js', 'js/friends.js', 'js/activity.js', 'js/session.js', 'js/focus.js', 'js/ambient.js', 'js/voice.js', 'js/together.js', 'js/sprint.js', 'js/squad.js', 'js/erase.js', 'js/share.js',
+  'js/firebase.js', 'js/reviews.js', 'js/social.js', 'js/signout.js', 'js/dedupe.js', 'js/cloud.js', 'js/catalog.js', 'js/explore.js', 'js/friends.js', 'js/activity.js', 'js/session.js', 'js/focus.js', 'js/ambient.js', 'js/voice.js', 'js/together.js', 'js/sprint.js', 'js/squad.js', 'js/learncore.js', 'js/learn.js', 'js/erase.js', 'js/share.js',
   'js/reminder.js', 'js/rank.js', 'js/rev.js', 'js/store.js', 'js/sync.js', 'js/syncer.js', 'js/validate.js',
 ];
 

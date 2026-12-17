@@ -4,6 +4,7 @@ import * as fb from './firebase.js';
 import * as syncer from './syncer.js';
 import { h, sheet, toast, ask } from './dom.js';
 import { normaliseHandle, handleProblem, REPORT_REASONS } from './social.js';
+import { contentReportsBox } from './learn.js';
 
 // First sign-in: pick the permanent @handle.
 export function handleSheet(then) {
@@ -67,6 +68,7 @@ export function adminPanel() {
         return row;
       })) : h('p', { class: 'muted small' }, 'No open reports.'),
       sprintReportsBox(),
+      contentReportsBox(),
       h('a', { class: 'muted small', href: 'https://console.firebase.google.com/', target: '_blank', rel: 'noopener' }, 'Firebase console (usage and quota)'));
   }).catch((e) => box.replaceChildren(h('h2', null, 'Admin'), h('p', { class: 'muted small' }, `Couldn't load reports (${e.code || e.message})`)));
   return box;

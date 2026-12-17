@@ -533,6 +533,106 @@ export async function reauth(user, accessToken) {
   await fa.reauthenticateWithCredential(user, cred);
 }
 
+// ----- learn from others (3.5): spoiler-free shared notes, Teach Someone lessons -----
+
+const tsMs = (v) => v?.toMillis?.() || 0;
+const noteOf = (snap) => { const d = snap.data(); return { id: snap.id, ...d, createdAt: tsMs(d.createdAt), updatedAt: tsMs(d.updatedAt) }; };
+
+// Create or update one shared note. The percent stamp is fixed at creation (the rules refuse a change).
+export async function shareNote(uid, handle, book, id, { kind, text, at }) {
+  const { db, fs } = await load();
+  await ensureCatalog(uid, book);
+  const ref = fs.doc(db, 'books', book.key, 'notes', id);
+  const have = await fs.getDoc(ref);
+  if (have.exists()) {
+    const d = have.data();
+    if (d.text === text && d.kind === kind) return;
+    await fs.updateDoc(ref, { text, kind, updatedAt: fs.serverTimestamp() });
+  } else {
+    await fs.setDoc(ref, { uid, handle, bookKey: book.key, kind, text, at, createdAt: fs.serverTimestamp(), updatedAt: fs.serverTimestamp() });
+  }
+}
+
+export async function unshareNote(key, id) {
+  const { db, fs } = await load();
+  await fs.deleteDoc(fs.doc(db, 'books', key, 'notes', id));
+}
+
+// The 50 nearest notes at or before a percent, and whether there are any after it.
+export async function notesUpTo(key, pct) {
+  const { db, fs } = await load();
+  const col = fs.collection(db, 'books', key, 'notes');
+  const [upTo, later] = await Promise.all([
+    fs.getDocs(fs.query(col, fs.where('at', '<=', pct), fs.orderBy('at', 'desc'), fs.orderBy('createdAt', 'desc'), fs.limit(50))),
+    pct < 100 ? fs.getDocs(fs.query(col, fs.where('at', '>', pct), fs.limit(1))) : null,
+  ]);
+  return { list: upTo.docs.map(noteOf), later: !!later && !later.empty };
+}
+
+export async function isModerated(type, id) {
+  const { db, fs } = await load();
+  return (await fs.getDoc(fs.doc(db, 'moderated', `${type}_${id}`))).exists();
+}
+
+export async function postLesson(uid, handle, book, id, text) {
+  const { db, fs } = await load();
+  const cat = await ensureCatalog(uid, book); // the display fields must match the catalog entry
+  await fs.setDoc(fs.doc(db, 'lessons', id), { uid, handle, bookKey: book.key, title: cat.title, author: cat.author, coverUrl: cat.coverUrl,
+    text, createdAt: fs.serverTimestamp(), updatedAt: fs.serverTimestamp() });
+}
+
+export async function deleteLesson(id) {
+  const { db, fs } = await load();
+  await fs.deleteDoc(fs.doc(db, 'lessons', id));
+}
+
+export async function latestLessons(after = null) {
+  const { db, fs } = await load();
+  const parts = [fs.collection(db, 'lessons'), fs.orderBy('createdAt', 'desc')];
+  if (after) parts.push(fs.startAfter(after));
+  parts.push(fs.limit(30));
+  const res = await fs.getDocs(fs.query(...parts));
+  return { list: res.docs.map(noteOf), last: res.docs.at(-1) || null, more: res.docs.length === 30 };
+}
+
+export async function myLessons(uid) {
+  const { db, fs } = await load();
+  const res = await fs.getDocs(fs.query(fs.collection(db, 'lessons'), fs.where('uid', '==', uid), fs.limit(30)));
+  return res.docs.map(noteOf).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function reportContent(uid, { type, bookKey, targetId, reason }) {
+  const { db, fs } = await load();
+  await fs.setDoc(fs.doc(db, 'contentReports', `${type}_${targetId}_${uid}`), { type, bookKey, targetId, uid, reason, createdAt: fs.serverTimestamp() });
+}
+
+// Admin: the reported item with its report (the item may already be gone).
+export async function listContentReports() {
+  const { db, fs } = await load();
+  const res = await fs.getDocs(fs.query(fs.collection(db, 'contentReports'), fs.limit(50)));
+  return Promise.all(res.docs.map(async (s) => {
+    const r = { id: s.id, ...s.data() };
+    const ref = r.type === 'note' ? fs.doc(db, 'books', r.bookKey, 'notes', r.targetId) : fs.doc(db, 'lessons', r.targetId);
+    const t = await fs.getDoc(ref).catch(() => null);
+    return { ...r, target: t?.exists() ? t.data() : null };
+  }));
+}
+
+export async function dismissContentReport(id) {
+  const { db, fs } = await load();
+  await fs.deleteDoc(fs.doc(db, 'contentReports', id));
+}
+
+// Admin removal: the marker and the delete in one batch, so the author can't share it again.
+export async function moderate(r) {
+  const { db, fs } = await load();
+  const b = fs.writeBatch(db);
+  b.set(fs.doc(db, 'moderated', `${r.type}_${r.targetId}`), { at: fs.serverTimestamp() });
+  b.delete(r.type === 'note' ? fs.doc(db, 'books', r.bookKey, 'notes', r.targetId) : fs.doc(db, 'lessons', r.targetId));
+  if (r.id) b.delete(fs.doc(db, 'contentReports', r.id));
+  await b.commit();
+}
+
 export async function deleteUser(user) { await user.delete(); }
 
 // Everything other members can see of this account. Requests go first, then friendships, so
@@ -591,6 +691,19 @@ export async function deletePublic(uid, bookKeys) {
   const sprintReports = await fs.getDocs(fs.query(fs.collection(db, 'sprintReports'), fs.where('uid', '==', uid)));
   for (const d of sprintReports.docs) await fs.deleteDoc(d.ref);
   await fs.deleteDoc(fs.doc(db, 'clock', uid));
+  // 3.5: my shared notes, my lessons, my content reports.
+  for (;;) {
+    const notes = await fs.getDocs(fs.query(fs.collectionGroup(db, 'notes'), fs.where('uid', '==', uid), fs.limit(50)));
+    if (notes.empty) break;
+    for (const d of notes.docs) await fs.deleteDoc(d.ref);
+  }
+  for (;;) {
+    const lessons = await fs.getDocs(fs.query(fs.collection(db, 'lessons'), fs.where('uid', '==', uid), fs.limit(30)));
+    if (lessons.empty) break;
+    for (const d of lessons.docs) await fs.deleteDoc(d.ref);
+  }
+  const contentReports = await fs.getDocs(fs.query(fs.collection(db, 'contentReports'), fs.where('uid', '==', uid)));
+  for (const d of contentReports.docs) await fs.deleteDoc(d.ref);
   await clearRequests();
   await clearFriends();
 }

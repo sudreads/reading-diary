@@ -216,24 +216,25 @@ export async function getRaw(kind, id) {
 
 // Review outbox: bookId -> generation. Bump and ack each run in one transaction so a bump that
 // lands while a write is in flight can never be erased by that write's ack.
-export async function outboxBump(bookId) {
+// name: 'reviewOutbox' (keyed by book id) or 'noteOutbox' (3.5, keyed by block id).
+export async function outboxBump(bookId, name = 'reviewOutbox') {
   const tx = db.transaction('meta', 'readwrite');
   const meta = tx.objectStore('meta');
-  const row = await req(meta.get('reviewOutbox'));
+  const row = await req(meta.get(name));
   const box = row ? row.value : {};
   box[bookId] = (box[bookId] || 0) + 1;
-  meta.put({ key: 'reviewOutbox', value: box });
+  meta.put({ key: name, value: box });
   await done(tx);
   emit('outbox');
 }
 
-export async function outboxAck(bookId, gen) {
+export async function outboxAck(bookId, gen, name = 'reviewOutbox') {
   const tx = db.transaction('meta', 'readwrite');
   const meta = tx.objectStore('meta');
-  const row = await req(meta.get('reviewOutbox'));
+  const row = await req(meta.get(name));
   const box = row ? row.value : {};
   const cleared = box[bookId] === gen;
-  if (cleared) { delete box[bookId]; meta.put({ key: 'reviewOutbox', value: box }); }
+  if (cleared) { delete box[bookId]; meta.put({ key: name, value: box }); }
   await done(tx);
   return cleared;
 }

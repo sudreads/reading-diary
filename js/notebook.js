@@ -224,7 +224,7 @@ export function notebookView({ book, pages, pageIndex, setPage, quiet, isBusy })
 // The composer folds into "+ Add a note" so the timeline leads; the draft survives redraws.
 const drafts = new Map(); // bookId -> { open, text }
 
-function noteItem(c, byId, { book = null, cover = null, onBook = null } = {}) {
+function noteItem(c, byId, { book = null, cover = null, onBook = null, tools = null } = {}) {
   const isLesson = c.type === 'lesson' || c.lesson === true;
   const s = c.sessionId && byId.get(c.sessionId);
   const mood = moodById(s?.mood);
@@ -236,19 +236,25 @@ function noteItem(c, byId, { book = null, cover = null, onBook = null } = {}) {
       time && h('span', { class: 'muted small' }, time),
       mood && h('span', { class: 'note-mood', title: mood.label, 'aria-label': mood.label }, mood.emoji),
       isLesson && h('span', { class: 'badge' }, 'Lesson'),
-      h('button', { class: 'icon-btn', 'aria-label': 'Delete note', onclick: async () => { if (await ask('Delete this note?', { yes: 'Delete', danger: true })) await store.remove('blocks', c.id); } }, icon('trash'))),
+      h('button', { class: 'icon-btn', 'aria-label': 'Delete note', onclick: async () => {
+        if (!(await ask(c.shared ? 'Delete this note? Its shared copy goes too.' : 'Delete this note?', { yes: 'Delete', danger: true }))) return;
+        await store.remove('blocks', c.id);
+        if (c.shared === true) await store.outboxBump(c.id, 'noteOutbox'); // take the public copy down
+      } }, icon('trash'))),
     prompt && h('p', { class: 'muted small note-prompt' }, prompt.text),
-    h('p', { class: `comment-text${c.type === 'quote' ? ' quote' : ''}` }, c.text || ''));
+    h('p', { class: `comment-text${c.type === 'quote' ? ' quote' : ''}` }, c.text || ''),
+    tools?.(c, isLesson));
 }
 
 function timeline(notes, sessions, today, opts = {}) {
   const byId = sessionsById(sessions);
   return groupByDay(notes, sessions, today).map((g) => h('section', { class: 'note-day' },
     h('h3', { class: 'note-day-label' }, g.label),
-    h('div', { class: 'stack' }, g.items.map((c) => noteItem(c, byId, opts.bookOf ? { book: opts.bookOf(c), cover: opts.cover, onBook: opts.onBook } : {})))));
+    h('div', { class: 'stack' }, g.items.map((c) => noteItem(c, byId, opts.bookOf ? { book: opts.bookOf(c), cover: opts.cover, onBook: opts.onBook } : { tools: opts.tools })))));
 }
 
-export function commentsView({ book, blocks, sessions = [], today }) {
+// learn (3.5): { top, tools(note, isLesson), after } - how far in, Share / Teach, other readers' notes.
+export function commentsView({ book, blocks, sessions = [], today, learn = {} }) {
   const notes = blocks.filter((b) => b.bookId === book.id && isNote(b));
   const d = drafts.get(book.id) || { open: false, text: '' };
   drafts.set(book.id, d);
@@ -280,9 +286,10 @@ export function commentsView({ book, blocks, sessions = [], today }) {
   } }, d.open ? 'Close' : '+ Add a note');
 
   return h('div', { class: 'stack' },
-    toggle, composer,
-    notes.length ? timeline(notes, sessions, today)
-      : h('p', { class: 'muted center' }, 'No notes yet. Finish a 5-minute focus session and save one sentence - it lands here.'));
+    learn.top, toggle, composer,
+    notes.length ? timeline(notes, sessions, today, { tools: learn.tools })
+      : h('p', { class: 'muted center' }, 'No notes yet. Finish a 5-minute focus session and save one sentence - it lands here.'),
+    learn.after);
 }
 
 // Every note from every book on one timeline, with a filter per book.

@@ -7,6 +7,8 @@ import * as drive from './drive.js';
 import * as fb from './firebase.js';
 import { runSync, withSyncLock, backoffMs } from './sync.js';
 import { drainOutbox } from './social.js';
+import { drainNotes } from './learncore.js';
+import { bookKeyOf } from './catalog.js';
 import { signOutReady, backupCovers } from './signout.js';
 import { pushDirty, pullChanges, cloudCovers } from './cloud.js';
 import { EXPECTED_EMAIL } from './config.js';
@@ -296,22 +298,43 @@ export async function drainReviews() {
   // Only after Firebase confirmed the session; the remembered "ready" alone isn't auth.
   if (state.account !== 'ready' || !state.checked || !navigator.onLine) return;
   const entries = await store.getMeta('reviewOutbox', {});
-  if (!Object.keys(entries).length) return;
+  const noteEntries = await store.getMeta('noteOutbox', {});
+  if (!Object.keys(entries).length && !Object.keys(noteEntries).length) return;
   const { uid, handle } = state;
   try {
-    const res = await withSyncLock(navigator.locks, () => drainOutbox({
-      entries,
-      getBook: (id) => store.getRaw('books', id),
-      api: {
-        upsertReview: (book, rating, text) => fb.upsertReview2(uid, handle, book, rating, text),
-        deleteReview: (key) => fb.deleteReview2(key, uid),
-      },
-      ack: store.outboxAck,
-    }), 'rd-reviews');
+    const res = await withSyncLock(navigator.locks, async () => {
+      const sent = await drainOutbox({
+        entries,
+        getBook: (id) => store.getRaw('books', id),
+        api: {
+          upsertReview: (book, rating, text) => fb.upsertReview2(uid, handle, book, rating, text),
+          deleteReview: (key) => fb.deleteReview2(key, uid),
+        },
+        ack: store.outboxAck,
+      });
+      // 3.5: shared notes, the same way (see learncore.drainNotes).
+      const notes = await drainNotes({
+        entries: noteEntries, uid,
+        getBlock: (id) => store.getRaw('blocks', id),
+        getBook: (id) => store.getRaw('books', id),
+        keyOf: bookKeyOf,
+        sent: await store.getMeta('noteSent', {}),
+        api: {
+          share: (want, id, book) => fb.shareNote(uid, handle, { key: want.key, title: book.title || '', author: book.author || '', coverUrl: book.coverUrl || '', pages: book.totalPages || 0, isbn13: book.isbn13 || '' }, id, want),
+          unshare: (key, id) => fb.unshareNote(key, id),
+          saveSent: (map) => store.setMeta('noteSent', map),
+          moderated: (id) => fb.isModerated('note', id),
+          unshareLocal: (blockId) => store.save('blocks', { id: blockId, shared: false }),
+        },
+        ack: (id, gen) => store.outboxAck(id, gen, 'noteOutbox'),
+      });
+      return [...sent, ...notes];
+    }, 'rd-reviews');
     if (res?.busy) { drainTimer = setTimeout(drainReviews, 3000); return; }
     drainFailures = 0;
     await store.log('reviews', true, `${res.length} sent`);
-    if (Object.keys(await store.getMeta('reviewOutbox', {})).length) drainTimer = setTimeout(drainReviews, 2000);
+    const left = Object.keys(await store.getMeta('reviewOutbox', {})).length + Object.keys(await store.getMeta('noteOutbox', {})).length;
+    if (left) drainTimer = setTimeout(drainReviews, 2000);
   } catch (e) {
     drainFailures++;
     await store.log('reviews', false, e.code || e.message);
@@ -503,7 +526,6 @@ export async function deleteAccount({ say = () => {}, skipDrive = false } = {}) 
   if (!(await fb.isMarked(ownerUid))) await fb.mark(ownerUid);
   await store.setMeta('eraseStage', 'started');
   const books = await store.all('books');
-  const { bookKeyOf } = await import('./catalog.js');
   const keys = [...new Set(books.map((b) => bookKeyOf(b)).filter(Boolean))];
   channel?.postMessage('signing-out');
   pauseForErase();

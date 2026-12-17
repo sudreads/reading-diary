@@ -10,6 +10,7 @@ import { bookKeyOf } from './catalog.js';
 import { exploreScreen, bookPage, chooseStatusSheet } from './explore.js';
 import { dedupePlan } from './dedupe.js';
 import { handleSheet, adminPanel } from './reviews.js';
+import { progressRow, noteTools, othersSection, teachSheet, forgetShared } from './learn.js';
 import { friendsCard, homeFriends, schedulePublish } from './friends.js';
 import { shareStreak } from './share.js';
 import { readingSession, sessionOpen } from './session.js';
@@ -19,7 +20,7 @@ import { sprintsScreen } from './sprint.js';
 import { squadScreen, scheduleDays, myNudges, dismissNudges, joinSheet } from './squad.js';
 import { cleanCode } from './together.js';
 
-const VERSION = '3.4';
+const VERSION = '3.5';
 // Explore and Me live in the top bar (3.4); their screens and saved tab names are unchanged.
 const TABS = [
   { id: 'home', label: 'Read', icon: 'home' },
@@ -513,7 +514,12 @@ function bookDiary(book) {
           h('button', { class: 'icon-btn', 'aria-label': `Remove ${book.title}`, onclick: () => removeWholeBook(book) }, icon('trash'))))),
     h('div', { class: 'segmented' }, section('notebook', 'Notebook'), section('comments', 'Notes')),
     ui.section === 'comments' // route key kept from 3.2; the tab is called Notes now
-      ? commentsView({ book, blocks: data.blocks, sessions: data.sessions, today: localDate() })
+      ? commentsView({ book, blocks: data.blocks, sessions: data.sessions, today: localDate(), learn: {
+        top: h('div', { class: 'stack tight' }, progressRow(book),
+          bookKeyOf(book) && book.status !== 'want' && h('button', { class: 'btn ghost wide', onclick: () => teachSheet(book) }, 'Teach someone one idea from this book')),
+        tools: (note, isLesson) => noteTools(note, book, { isLesson }),
+        after: othersSection(bookKeyOf(book), book),
+      } })
       : notebookView({
         book, pages, pageIndex: ui.page[book.id] ?? Math.max(0, pages.length - 1),
         setPage: (i) => { ui.page[book.id] = i; render(); }, quiet, isBusy: busy,
@@ -593,6 +599,7 @@ async function removeWholeBook(book) {
   if (!(await ask(`Remove "${book.title}"?${written ? ` The ${written} page${written === 1 ? '' : 's'} and comment${written === 1 ? '' : 's'} you wrote go with it.` : ''}`, { yes: 'Remove', danger: true }))) return false;
   for (const b of mine) await store.remove('blocks', b.id);
   await store.remove('books', book.id);
+  await forgetShared(mine); // shared notes come down with the book
   await store.outboxBump(book.id); // the outbox sees the tombstone and deletes any public review
   // ...then any other copy of the same book re-asserts its review (drained in order: delete, upsert).
   const key = bookKeyOf(book);
